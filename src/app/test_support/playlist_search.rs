@@ -348,11 +348,6 @@ fn another_playlist_resets_search_but_refreshing_the_same_playlist_keeps_it() {
     fixture.no_commands();
 }
 
-#[cfg(target_os = "macos")]
-const SECONDARY_F: &str = "cmd-f";
-#[cfg(not(target_os = "macos"))]
-const SECONDARY_F: &str = "ctrl-f";
-
 #[test]
 fn playlist_shortcut_focuses_local_search_and_keeps_global_search_and_editor_keys() {
     let mut fixture = Fixture::new(false);

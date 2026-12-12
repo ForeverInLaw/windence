@@ -121,6 +121,12 @@ survive. Older comparison artifacts keep their original Cadence filenames.
       scrolling returns to the first matching row. While another playlist
       loads, Play and Shuffle cannot start the previous playlist. The same
       holds if loading fails or the new playlist is empty.
+- [ ] On the Playlists page, search by playlist name or owner, ignoring
+      case and accents ("moe" finds "Moë"). Matches inside folders show
+      under their folders, drawn open; a folder that matches by name shows
+      everything in it. Ctrl+F focuses the field. In a narrow window the
+      empty field folds into a magnifier, and the open field takes its own
+      row under the heading.
 - [ ] Copy the redirect URI in onboarding. Its confirmation disappears
       after four seconds without mouse or keyboard input. Timed
       confirmations in the main window also disappear without input.
