@@ -20,6 +20,7 @@ use librespot::protocol::playlist4_external::SelectedListContent;
 use crate::model::{Playlist, Provider};
 use crate::proto::recently_played_backend::RecentlyPlayed;
 use crate::proto_convert;
+use crate::search_query::SearchQuery;
 
 /// Liked Songs, which the pinned set holds on most accounts. Cadence gives
 /// it a permanent sidebar row of its own, so the pinned section never draws
@@ -408,6 +409,11 @@ pub struct LibraryRows {
     /// them, then everything else in the order the sort puts it. The pins
     /// here are the list's own copy, so they open with the list's folders
     /// rather than the sidebar's.
+    ///
+    /// With a query, only what matches: each matching playlist under the
+    /// folders that hold it, and each matching folder with all it holds.
+    /// The folders on those paths are drawn open whatever the listener left
+    /// them as, and the sidebar's `pinned` is not filtered.
     pub all: Vec<LibraryRow>,
 }
 
@@ -434,12 +440,22 @@ pub fn rows(
     sort: PlaylistSort,
     expanded: &HashSet<String>,
     expanded_pins: &HashSet<String>,
+    query: &SearchQuery,
 ) -> LibraryRows {
     let entries = with_unplaced(index, playlists);
     let playlists = with_decorated(&entries, playlists);
     let ordering = Ordering::new(&entries, &playlists, pins, sort);
-    let mut all = ordering.pinned(expanded);
-    all.extend(ordering.level(None, 0, expanded));
+    let all = if query.is_empty() {
+        let mut all = ordering.pinned(expanded);
+        all.extend(ordering.level(None, 0, expanded));
+        all
+    } else {
+        ordering
+            .pinned_entries()
+            .chain(ordering.sorted(None))
+            .flat_map(|entry| ordering.matching(entry, 0, query))
+            .collect()
+    };
     LibraryRows {
         pinned: ordering.pinned(expanded_pins),
         all,
@@ -598,10 +614,15 @@ impl<'a> Ordering<'a> {
         depth: usize,
         expanded: &HashSet<String>,
     ) -> Vec<LibraryRow> {
-        let Some(level) = self.children.get(&folder) else {
-            return Vec::new();
-        };
-        let mut level = level.clone();
+        self.sorted(folder)
+            .flat_map(|entry| self.rows_for(entry, depth, expanded))
+            .collect()
+    }
+
+    /// One level of the tree in sorted order. The top level leaves out what
+    /// is pinned, which the pinned section draws instead.
+    fn sorted(&self, folder: Option<&str>) -> impl Iterator<Item = &'a IndexEntry> {
+        let mut level = self.children.get(&folder).cloned().unwrap_or_default();
         // Ties keep their rootlist order, so equal entries do not shuffle
         // about between refreshes.
         level.sort_by(|left, right| {
@@ -610,9 +631,42 @@ impl<'a> Ordering<'a> {
         });
         level
             .into_iter()
-            .filter(|entry| folder.is_some() || !self.is_pinned(&entry.uri))
-            .flat_map(|entry| self.rows_for(entry, depth, expanded))
-            .collect()
+            .filter(move |entry| folder.is_some() || !self.is_pinned(&entry.uri))
+    }
+
+    /// One entry's rows under a query. A matching playlist is its own row.
+    /// A folder whose name matches brings everything it holds; any other
+    /// folder is drawn only around the matches inside it. Either way the
+    /// folder is drawn open.
+    fn matching(&self, entry: &IndexEntry, depth: usize, query: &SearchQuery) -> Vec<LibraryRow> {
+        match entry.kind {
+            EntryKind::Playlist => self
+                .known
+                .get(&entry.uri)
+                .filter(|playlist| query.matches([playlist.name.as_str(), &playlist.owner]))
+                .map(|playlist| {
+                    vec![LibraryRow::Playlist {
+                        playlist: (*playlist).clone(),
+                        depth,
+                    }]
+                })
+                .unwrap_or_default(),
+            EntryKind::Folder => {
+                let named = query.matches([folder_name(entry).as_str()]);
+                let everything = SearchQuery::default();
+                let inner = if named { &everything } else { query };
+                let held: Vec<LibraryRow> = self
+                    .sorted(Some(&entry.uri))
+                    .flat_map(|child| self.matching(child, depth + 1, inner))
+                    .collect();
+                if held.is_empty() && !named {
+                    return Vec::new();
+                }
+                let mut rows = vec![self.folder_row(entry, depth, true)];
+                rows.extend(held);
+                rows
+            }
+        }
     }
 
     /// The pinned section: every pin, in the order Spotify holds them, with
@@ -620,12 +674,17 @@ impl<'a> Ordering<'a> {
     /// knows nothing about — a podcast, an artist, something a Cadence build
     /// does not draw — has no row and is passed over.
     fn pinned(&self, expanded: &HashSet<String>) -> Vec<LibraryRow> {
+        self.pinned_entries()
+            .flat_map(|entry| self.rows_for(entry, 0, expanded))
+            .collect()
+    }
+
+    /// The pinned entries the library can draw, in Spotify's order.
+    fn pinned_entries(&self) -> impl Iterator<Item = &'a IndexEntry> {
         self.pins
             .iter()
             .filter(|uri| uri.as_str() != LIKED_SONGS_URI)
             .filter_map(|uri| self.placed.get(uri.as_str()).copied())
-            .flat_map(|entry| self.rows_for(entry, 0, expanded))
-            .collect()
     }
 
     /// One entry's rows: itself, and what it holds when it is a folder the
@@ -649,21 +708,25 @@ impl<'a> Ordering<'a> {
                 .unwrap_or_default(),
             EntryKind::Folder => {
                 let open = expanded.contains(&entry.uri);
-                let mut rows = vec![LibraryRow::Folder {
-                    uri: entry.uri.clone(),
-                    name: entry.name.clone().unwrap_or_else(|| "Folder".to_owned()),
-                    depth,
-                    children: self
-                        .children
-                        .get(&Some(entry.uri.as_str()))
-                        .map_or(0, Vec::len),
-                    expanded: open,
-                }];
+                let mut rows = vec![self.folder_row(entry, depth, open)];
                 if open {
                     rows.extend(self.level(Some(&entry.uri), depth + 1, expanded));
                 }
                 rows
             }
+        }
+    }
+
+    fn folder_row(&self, entry: &IndexEntry, depth: usize, expanded: bool) -> LibraryRow {
+        LibraryRow::Folder {
+            uri: entry.uri.clone(),
+            name: folder_name(entry),
+            depth,
+            children: self
+                .children
+                .get(&Some(entry.uri.as_str()))
+                .map_or(0, Vec::len),
+            expanded,
         }
     }
 
@@ -695,6 +758,12 @@ impl<'a> Ordering<'a> {
         let owner = playlist.map_or("", |playlist| playlist.owner.as_str());
         name_key(self.sort, owner, name)
     }
+}
+
+/// What a folder is called on screen. The rootlist names every folder, but
+/// an entry read from an older store may have lost it.
+fn folder_name(entry: &IndexEntry) -> String {
+    entry.name.clone().unwrap_or_else(|| "Folder".to_owned())
 }
 
 /// The pair a name-ordered mode sorts by. Alphabetical reads the name alone;
@@ -851,7 +920,16 @@ mod tests {
         sort: PlaylistSort,
         expanded: &HashSet<String>,
     ) -> Vec<LibraryRow> {
-        rows(index, playlists, &[], sort, expanded, expanded).all
+        rows(
+            index,
+            playlists,
+            &[],
+            sort,
+            expanded,
+            expanded,
+            &SearchQuery::default(),
+        )
+        .all
     }
 
     fn names(rows: &[LibraryRow]) -> Vec<String> {
@@ -1268,6 +1346,7 @@ mod tests {
             PlaylistSort::Recents,
             &expanded,
             &expanded,
+            &SearchQuery::default(),
         )
         .pinned;
         assert_eq!(names(&pinned), vec!["Delta", "Mixes", "Bravo", "Charlie"]);
@@ -1278,12 +1357,65 @@ mod tests {
         );
 
         for sort in PlaylistSort::ALL {
-            let rows = rows(&index, &playlists, &pins, sort, &expanded, &expanded);
+            let rows = rows(
+                &index,
+                &playlists,
+                &pins,
+                sort,
+                &expanded,
+                &expanded,
+                &SearchQuery::default(),
+            );
             assert_eq!(rows.pinned, pinned, "{sort:?} moved the pins");
             assert_eq!(names(&rows.all[..pinned.len()]), names(&pinned), "{sort:?}");
             // What is pinned is drawn once: at the top, not again below.
             assert_eq!(names(&rows.all[pinned.len()..]), vec!["Alpha"], "{sort:?}");
         }
+    }
+
+    #[test]
+    fn a_query_keeps_matches_under_their_folders_drawn_open() {
+        let (index, playlists) = fixture();
+        let pins = ["spotify:playlist:ddd".to_owned()];
+        // The listener left the folder closed; a match inside opens it.
+        let searched = |query: &str| {
+            rows(
+                &index,
+                &playlists,
+                &pins,
+                PlaylistSort::Recents,
+                &HashSet::new(),
+                &HashSet::new(),
+                &SearchQuery::new(query),
+            )
+        };
+
+        let charlie = searched("char").all;
+        assert_eq!(names(&charlie), vec!["Mixes", "Charlie"]);
+        assert!(matches!(
+            charlie[0],
+            LibraryRow::Folder {
+                expanded: true,
+                children: 2,
+                ..
+            }
+        ));
+        assert_eq!(charlie[1].depth(), 1);
+        // A folder that matches by name brings everything it holds.
+        assert_eq!(
+            names(&searched("mix").all),
+            vec!["Mixes", "Bravo", "Charlie"]
+        );
+        // Owners match too, and every word has to.
+        assert_eq!(
+            names(&searched("adam").all),
+            vec!["Mixes", "Bravo", "Charlie"]
+        );
+        assert_eq!(names(&searched("zoe alpha").all), vec!["Alpha"]);
+        assert!(searched("alpha bravo").all.is_empty());
+        // Pins are searched in their own place; the sidebar's section is not.
+        assert_eq!(names(&searched("delta").all), vec!["Delta"]);
+        assert_eq!(names(&searched("alpha").pinned), vec!["Delta"]);
     }
 
     #[test]
