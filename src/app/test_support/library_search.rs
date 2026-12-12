@@ -87,6 +87,59 @@ fn library_search_narrows_the_playlist_list_and_clears_back() {
 }
 
 #[test]
+fn a_folder_a_search_holds_open_cannot_be_toggled() {
+    use spotify_gpui_client::library_index::{EntryKind, IndexEntry, LibraryIndex};
+    let mut fixture = Fixture::new(false);
+    fixture.open_playlists();
+    let entry = |uri: &str, kind, folder: Option<&str>, position| IndexEntry {
+        uri: uri.to_owned(),
+        kind,
+        folder: folder.map(str::to_owned),
+        position,
+        name: (kind == EntryKind::Folder).then(|| "Moods".to_owned()),
+        owner: None,
+        track_count: None,
+        artwork_url: None,
+        added_at: None,
+        last_played: None,
+    };
+    fixture.update(|_, cx| {
+        services::AppServices::library(cx).update(cx, |library, cx| {
+            library.handle_backend_event(
+                BackendEvent::LocalStateLoaded {
+                    pins: Default::default(),
+                    recently_played: Vec::new(),
+                    library_index: LibraryIndex {
+                        entries: vec![
+                            entry("spotify:folder:moods", EntryKind::Folder, None, 0),
+                            entry(
+                                "spotify:playlist:moe",
+                                EntryKind::Playlist,
+                                Some("spotify:folder:moods"),
+                                1,
+                            ),
+                        ],
+                    },
+                },
+                0,
+                cx,
+            );
+        });
+    });
+    // Closed while browsing: the playlist inside is hidden.
+    assert_eq!(fixture.playlist_rows(), 2);
+
+    fixture.press(SECONDARY_F);
+    fixture.update(|window, cx| window.input("moe", cx));
+    fixture.update(|window, cx| window.click(("playlist-folder", 0usize), cx));
+    // Held open, and the click changed nothing.
+    assert_eq!(fixture.playlist_rows(), 1);
+    fixture.press("escape");
+    assert_eq!(fixture.playlist_rows(), 2);
+    fixture.no_commands();
+}
+
+#[test]
 fn library_search_fits_every_tier_and_folds_when_narrow_and_idle() {
     for (width, collapsed) in MATRIX {
         let cx = HeadlessAppContext::with_asset_source(

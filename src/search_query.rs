@@ -37,11 +37,13 @@ impl SearchQuery {
 }
 
 /// Lower case with the accents taken off: decomposed, then stripped of the
-/// combining marks the decomposition split out.
+/// combining marks the decomposition split out. A final sigma folds to the
+/// plain one, as Unicode case folding has it, so "ος" finds "ΟΣ".
 fn fold(text: &str) -> String {
     text.nfd()
         .filter(|c| !is_combining_mark(*c))
         .flat_map(char::to_lowercase)
+        .map(|c| if c == 'ς' { 'σ' } else { c })
         .collect()
 }
 
@@ -68,5 +70,7 @@ mod tests {
         }
         assert!(SearchQuery::new("ночь").matches(["НОЧЬ"]));
         assert!(SearchQuery::new("елка").matches(["Ёлка"]));
+        assert!(SearchQuery::new("ος").matches(["ΟΣ"]));
+        assert!(SearchQuery::new("ΟΣ").matches(["ος"]));
     }
 }

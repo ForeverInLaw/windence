@@ -348,7 +348,7 @@ impl Render for PlaylistsPage {
                 components::revalidating_detail("Your Spotify playlists", library.reloading()),
             )
         };
-        let content = if rows.is_empty() && searching {
+        let content = if rows.is_empty() && searching && loaded {
             components::empty_state(palette, "No playlists match your search")
                 .id("playlist-library-no-results")
                 .test_support()

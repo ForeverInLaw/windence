@@ -659,11 +659,13 @@ impl PlaylistList {
                 children,
                 expanded,
             } => track_row::FolderRow::new(index, edges, name, children, depth, expanded, palette)
-                .on_toggle(cx.listener(move |this, _, _, cx| {
-                    let uri = uri.clone();
-                    this.library
-                        .update(cx, |library, cx| library.toggle_folder(&uri, cx));
-                }))
+                .when(!self.library.read(cx).filtering(), |row| {
+                    row.on_toggle(cx.listener(move |this, _, _, cx| {
+                        let uri = uri.clone();
+                        this.library
+                            .update(cx, |library, cx| library.toggle_folder(&uri, cx));
+                    }))
+                })
                 .when_some(drag, track_row::FolderRow::draggable)
                 .into_any_element(),
         }

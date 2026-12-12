@@ -682,6 +682,7 @@ pub(super) struct FolderRow {
     depth: usize,
     expanded: bool,
     palette: CadencePalette,
+    /// Absent while a search holds the folder open.
     on_toggle: Option<RowCallback>,
     /// Set when the folder is a pin, which is what makes it draggable.
     drag: Option<components::PinDrag>,
@@ -734,6 +735,9 @@ impl RenderOnce for FolderRow {
             children => format!("{children} items"),
         };
         let pinned = self.drag.is_some();
+        // A folder with no toggle is held open by a search: it says so by
+        // offering nothing to click.
+        let held_open = self.on_toggle.is_none();
         library_row(
             palette,
             ("playlist-folder", self.index),
@@ -780,15 +784,18 @@ impl RenderOnce for FolderRow {
         )
         .child(div().flex_1())
         .children(pin_marker(palette, pinned))
-        .child(components::icon(
-            if self.expanded {
-                CadenceIcon::ChevronDown
-            } else {
-                CadenceIcon::ChevronRight
-            },
-            17.,
-            palette.text_muted,
-        ))
+        .when(!held_open, |row| {
+            row.child(components::icon(
+                if self.expanded {
+                    CadenceIcon::ChevronDown
+                } else {
+                    CadenceIcon::ChevronRight
+                },
+                17.,
+                palette.text_muted,
+            ))
+        })
+        .when(held_open, |row| row.disabled(true).cursor_default())
         .when_some(self.on_toggle, |row, handler| row.on_click(handler))
         .when_some(self.drag, |row, drag| {
             components::draggable_pin(row, palette, drag)
