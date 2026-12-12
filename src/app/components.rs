@@ -63,6 +63,36 @@ pub(super) fn text_field_frame(
         .bg(rgb(palette.surface))
 }
 
+/// The field that narrows the list on a page: a magnifier and a text input
+/// that empties with its clear button. The caller sizes and places it.
+pub(super) fn search_field(
+    palette: CadencePalette,
+    input: &Entity<InputState>,
+    input_id: &'static str,
+    label: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    text_field_frame(palette, input, window, cx)
+        .min_w_0()
+        .h(tokens::CONTROL_SIZE)
+        .flex_none()
+        .gap(px(10.))
+        .child(icon(CadenceIcon::Search, 16., palette.text_muted))
+        .child(
+            Input::new(input)
+                .id(input_id)
+                .aria_label(label)
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+                .cleanable(true)
+                .flex_1()
+                .min_w_0()
+                .h_full(),
+        )
+}
+
 /// A pinned row on its way to a new place in the section.
 ///
 /// The payload carries the pin being dragged; the row it is dropped on says

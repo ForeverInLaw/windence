@@ -33,6 +33,7 @@ use spotify_gpui_client::{
     lifecycle::{Instance, InstanceLifecycle},
     model,
     pins::Pins,
+    search_query::SearchQuery,
     shuffle::{ContextKind, ShuffleMode},
     spotify::{self, ClientIdSource, valid_client_id},
     storage::{AppPreferences, Store, ThemePreference},

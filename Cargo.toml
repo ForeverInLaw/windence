@@ -61,6 +61,7 @@ url = "2.5"
 souvlaki = { version = "0.8.3", default-features = false }
 log = "0.4.33"
 file-rotate = "0.8.0"
+unicode-normalization = "0.1.26"
 
 # gpui-kit's GPUI family (gpui-pre) tracks Zed's toolchain; keep in sync with
 # https://github.com/zed-industries/zed/blob/main/rust-toolchain.toml
