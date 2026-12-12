@@ -67,6 +67,16 @@ fn library_search_narrows_the_playlist_list_and_clears_back() {
     assert_eq!(fixture.playlist_rows(), 0);
     fixture.update(|window, _| assert!(window.find("playlist-library-no-results").visible()));
 
+    fixture.press("escape");
+    assert_eq!(fixture.playlist_rows(), 3);
+    fixture.update(|window, cx| {
+        assert_eq!(
+            window.find("playlist-library-search-input").value(),
+            Some("")
+        );
+        window.input("gym", cx);
+    });
+    assert_eq!(fixture.playlist_rows(), 1);
     fixture.update(|window, cx| {
         window
             .within("playlist-library-search-input")

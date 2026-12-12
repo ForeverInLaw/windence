@@ -71,8 +71,11 @@ impl EventEmitter<PageEvent> for PlaylistPage {}
 impl PlaylistPage {
     pub(super) fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let track_list = cx.new(|cx| TrackList::new(cx));
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search in this playlist"));
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search in this playlist")
+                .clean_on_escape()
+        });
         let search_subscription =
             cx.subscribe(&search_input, |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {

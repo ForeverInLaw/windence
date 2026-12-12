@@ -223,9 +223,17 @@ fn typing_and_clearing_playlist_search_filters_rows_without_commands() {
     let mut fixture = Fixture::new(false);
     let _stream = fixture.open_playlist("searchable", vec![track(10), track(11)]);
     fixture.filter_playlist("12");
-    fixture.update(|window, cx| {
+    fixture.update(|window, _| {
         assert!(window.try_find(("spotify-track", 0usize)).is_none());
         assert!(window.find(("spotify-track", 1usize)).visible());
+    });
+    fixture.press("escape");
+    fixture.update(|window, _| {
+        assert_eq!(window.find("playlist-search-input").value(), Some(""));
+        assert!(window.find(("spotify-track", 0usize)).visible());
+    });
+    fixture.filter_playlist("12");
+    fixture.update(|window, cx| {
         window.within("playlist-search-input").click("clean", cx);
     });
     fixture.update(|window, _| {

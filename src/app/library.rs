@@ -52,7 +52,8 @@ pub(super) struct Library {
     /// changes so a render never has to sort.
     rows: Arc<[library_index::LibraryRow]>,
     /// The pinned rows on their own, for the sidebar's own section. They
-    /// also lead `rows`, so the two can never disagree.
+    /// also lead `rows`, so the two can never disagree; a filter narrows
+    /// `rows` alone.
     pinned_rows: Arc<[library_index::LibraryRow]>,
     recently_played: Arc<[model::ListedTrack]>,
     local_loaded: bool,

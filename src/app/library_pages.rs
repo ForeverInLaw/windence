@@ -174,6 +174,9 @@ pub(super) struct PlaylistsPage {
     /// Whether the sort menu is open. A click anywhere else closes it.
     sort_menu_open: bool,
     search_input: Entity<InputState>,
+    /// Counts the searches typed, so each new one shows its matches from
+    /// the top instead of where the last list was scrolled.
+    search_generation: usize,
     /// The width the page's content spans, which says whether an idle
     /// search field folds into its magnifier.
     content_width: f32,
@@ -187,20 +190,28 @@ impl PlaylistsPage {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let playlists = cx.new(|cx| track_list::PlaylistList::new(cx));
         let library = services::AppServices::library(cx);
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(PLAYLIST_SEARCH_LABEL));
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(PLAYLIST_SEARCH_LABEL)
+                .clean_on_escape()
+        });
         let search_subscription =
             cx.subscribe(&search_input, |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let query = input.read(cx).value();
+                    page.search_generation += 1;
                     page.library
                         .update(cx, |library, cx| library.set_playlist_filter(&query, cx));
                 }
             });
+        // The library outlives the window. A filter left by the page of a
+        // closed window would hide rows behind a field that is now empty.
+        library.update(cx, |library, cx| library.set_playlist_filter("", cx));
         Self {
             library,
             sort_menu_open: false,
             search_input,
+            search_generation: 0,
             // Replaced with the real value before the first paint.
             content_width: 0.,
             _playlists_subscription: page::forward(&playlists, cx),
@@ -350,8 +361,9 @@ impl Render for PlaylistsPage {
             };
             components::empty_state(palette, message).into_any_element()
         } else {
-            self.playlists
-                .update(cx, |list, cx| list.show("spotify-playlists", rows, cx));
+            self.playlists.update(cx, |list, cx| {
+                list.show(("spotify-playlists", self.search_generation), rows, cx)
+            });
             self.playlists.clone().into_any_element()
         };
         // A wide page keeps the field beside the sort. A narrow one has no
