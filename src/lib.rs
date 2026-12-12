@@ -16,6 +16,7 @@ pub mod playback;
 pub mod playlist;
 pub mod proto;
 pub mod proto_convert;
+pub mod search_query;
 pub mod shuffle;
 pub mod spotify;
 pub mod storage;

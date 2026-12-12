@@ -1,5 +1,7 @@
 use super::*;
 
+use super::icons::CadenceIcon;
+use gpui_kit::TestSupportExt as _;
 use page::PageEvent;
 
 /// One of the track collections the library keeps for the signed-in account.
@@ -171,20 +173,76 @@ pub(super) struct PlaylistsPage {
     playlists: Entity<track_list::PlaylistList>,
     /// Whether the sort menu is open. A click anywhere else closes it.
     sort_menu_open: bool,
+    search_input: Entity<InputState>,
+    /// Counts the searches typed, so each new one shows its matches from
+    /// the top instead of where the last list was scrolled.
+    search_generation: usize,
+    /// The width the page's content spans, which says whether an idle
+    /// search field folds into its magnifier.
+    content_width: f32,
     _playlists_subscription: Subscription,
+    _search_subscription: Subscription,
 }
 
 impl EventEmitter<PageEvent> for PlaylistsPage {}
 
 impl PlaylistsPage {
-    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let playlists = cx.new(|cx| track_list::PlaylistList::new(cx));
+        let library = services::AppServices::library(cx);
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(PLAYLIST_SEARCH_LABEL)
+                .clean_on_escape()
+        });
+        let search_subscription =
+            cx.subscribe(&search_input, |page, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value();
+                    page.search_generation += 1;
+                    page.library
+                        .update(cx, |library, cx| library.set_playlist_filter(&query, cx));
+                }
+            });
+        // The library outlives the window. A filter left by the page of a
+        // closed window would hide rows behind a field that is now empty.
+        library.update(cx, |library, cx| library.set_playlist_filter("", cx));
         Self {
-            library: services::AppServices::library(cx),
+            library,
             sort_menu_open: false,
+            search_input,
+            search_generation: 0,
+            // Replaced with the real value before the first paint.
+            content_width: 0.,
             _playlists_subscription: page::forward(&playlists, cx),
+            _search_subscription: search_subscription,
             playlists,
         }
+    }
+
+    /// Takes the content width the workspace derived for this frame.
+    pub(super) fn set_content_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if self.content_width != width {
+            self.content_width = width;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.search_input.read(cx).focus_handle(cx), cx);
+    }
+
+    /// The field that narrows the list, sized by the caller.
+    fn search_field(&self, palette: CadencePalette, window: &Window, cx: &App) -> Stateful<Div> {
+        components::search_field(
+            palette,
+            &self.search_input,
+            "playlist-library-search-input",
+            PLAYLIST_SEARCH_LABEL,
+            window,
+            cx,
+        )
+        .id("playlist-library-search-field")
     }
 
     /// Takes down the sort menu, for a route change no click drove.
@@ -275,18 +333,27 @@ impl PlaylistsPage {
     }
 }
 
+/// The placeholder and accessible name of the playlist list's search field.
+const PLAYLIST_SEARCH_LABEL: &str = "Search in Your Library";
+
 impl Render for PlaylistsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = appearance::Appearance::palette(cx);
-        let (rows, loaded, detail) = {
+        let (rows, loaded, searching, detail) = {
             let library = self.library.read(cx);
             (
                 library.playlist_rows().clone(),
                 library.loaded(),
+                library.filtering(),
                 components::revalidating_detail("Your Spotify playlists", library.reloading()),
             )
         };
-        let content = if rows.is_empty() {
+        let content = if rows.is_empty() && searching && loaded {
+            components::empty_state(palette, "No playlists match your search")
+                .id("playlist-library-no-results")
+                .test_support()
+                .into_any_element()
+        } else if rows.is_empty() {
             let message = if loaded {
                 "No playlists yet"
             } else {
@@ -294,18 +361,60 @@ impl Render for PlaylistsPage {
             };
             components::empty_state(palette, message).into_any_element()
         } else {
-            self.playlists
-                .update(cx, |list, cx| list.show("spotify-playlists", rows, cx));
+            self.playlists.update(cx, |list, cx| {
+                list.show(("spotify-playlists", self.search_generation), rows, cx)
+            });
             self.playlists.clone().into_any_element()
         };
+        // A wide page keeps the field beside the sort. A narrow one has no
+        // room there: it shows a magnifier, and the open field takes its
+        // own row under the heading.
+        let narrow = uses_compact_content_layout(self.content_width);
+        let search_open = {
+            let input = self.search_input.read(cx);
+            !input.value().is_empty() || input.focus_handle(cx).is_focused(window)
+        };
+        let header_search = if !narrow {
+            Some(
+                self.search_field(palette, window, cx)
+                    .w(px(260.))
+                    .into_any_element(),
+            )
+        } else if !search_open {
+            Some(
+                components::icon_button(
+                    palette,
+                    "playlist-library-search-open",
+                    CadenceIcon::Search,
+                    PLAYLIST_SEARCH_LABEL,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
+                .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let row_search = (narrow && search_open).then(|| {
+            self.search_field(palette, window, cx)
+                .w_full()
+                .max_w(px(400.))
+                .mb(px(16.))
+        });
         let sort_control = self.sort_control(palette, cx);
 
         components::page("playlists-page")
             .pt(px(12.))
             .child(
-                components::page_heading(palette, "Playlists", detail)
-                    .child(div().flex_none().child(sort_control)),
+                components::page_heading(palette, "Playlists", detail).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .children(header_search)
+                        .child(div().flex_none().child(sort_control)),
+                ),
             )
+            .children(row_search)
             .child(content)
     }
 }

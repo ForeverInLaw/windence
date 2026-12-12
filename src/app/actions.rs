@@ -18,9 +18,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.router.route() == Route::Playlist {
-            self.playlist
-                .update(cx, |page, cx| page.focus_search(window, cx));
+        match self.router.route() {
+            Route::Playlist => self
+                .playlist
+                .update(cx, |page, cx| page.focus_search(window, cx)),
+            Route::Playlists => self
+                .playlists
+                .update(cx, |page, cx| page.focus_search(window, cx)),
+            _ => {}
         }
     }
 

@@ -1,3 +1,5 @@
+#[path = "library_search.rs"]
+mod library_search;
 #[path = "playlist_search.rs"]
 mod playlist_search;
 
@@ -37,6 +39,10 @@ const SECONDARY_K: &str = "ctrl-k";
 const SECONDARY_A: &str = "cmd-a";
 #[cfg(not(target_os = "macos"))]
 const SECONDARY_A: &str = "ctrl-a";
+#[cfg(target_os = "macos")]
+const SECONDARY_F: &str = "cmd-f";
+#[cfg(not(target_os = "macos"))]
+const SECONDARY_F: &str = "ctrl-f";
 
 impl Fixture {
     pub(super) fn new(settings: bool) -> Self {

@@ -38,6 +38,9 @@ pub(super) struct Library {
     /// in one is no reason for the other to open. Not remembered between
     /// launches, unlike the list's own.
     expanded_pins: HashSet<String>,
+    /// What the playlist list is narrowed to. Not remembered between
+    /// launches.
+    filter: SearchQuery,
     /// What the account has pinned in Spotify, in Spotify's own order.
     /// Stored on disk, so the section is drawn before the network answers
     /// and still drawn when there is no session to read it with.
@@ -49,7 +52,8 @@ pub(super) struct Library {
     /// changes so a render never has to sort.
     rows: Arc<[library_index::LibraryRow]>,
     /// The pinned rows on their own, for the sidebar's own section. They
-    /// also lead `rows`, so the two can never disagree.
+    /// also lead `rows`, so the two can never disagree; a filter narrows
+    /// `rows` alone.
     pinned_rows: Arc<[library_index::LibraryRow]>,
     recently_played: Arc<[model::ListedTrack]>,
     local_loaded: bool,
@@ -82,6 +86,7 @@ impl Library {
             sort,
             expanded_folders,
             expanded_pins: HashSet::new(),
+            filter: SearchQuery::default(),
             pins: Pins::default(),
             pending_saves: HashMap::new(),
             rows: Arc::default(),
@@ -186,8 +191,27 @@ impl Library {
         self.refresh_rows(cx);
     }
 
-    /// Opens or closes a folder in place, and remembers which it is.
+    /// Narrows the playlist list to what matches `query`.
+    pub(super) fn set_playlist_filter(&mut self, query: &str, cx: &mut Context<Self>) {
+        let filter = SearchQuery::new(query);
+        if self.filter != filter {
+            self.filter = filter;
+            self.refresh_rows(cx);
+        }
+    }
+
+    /// Whether the playlist list is narrowed to a search.
+    pub(super) fn filtering(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Opens or closes a folder in place, and remembers which it is. While
+    /// the list is filtered every folder it draws is held open, so there is
+    /// nothing to toggle.
     pub(super) fn toggle_folder(&mut self, uri: &str, cx: &mut Context<Self>) {
+        if self.filtering() {
+            return;
+        }
         if !self.expanded_folders.remove(uri) {
             self.expanded_folders.insert(uri.to_owned());
         }
@@ -207,8 +231,8 @@ impl Library {
     }
 
     /// Rebuilds the drawn order. Every path that changes the index, the
-    /// playlists, the sort or the open folders ends here, so the rows and
-    /// what they came from cannot disagree.
+    /// playlists, the sort, the filter or the open folders ends here, so the
+    /// rows and what they came from cannot disagree.
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
         let rows = library_index::rows(
             &self.index,
@@ -217,6 +241,7 @@ impl Library {
             self.sort,
             &self.expanded_folders,
             &self.expanded_pins,
+            &self.filter,
         );
         self.rows = rows.all.into();
         self.pinned_rows = rows.pinned.into();

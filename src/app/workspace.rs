@@ -106,7 +106,7 @@ impl Workspace {
         let home = cx.new(|cx| home::HomePage::new(backend.clone(), cx));
         let liked_songs = library_page(LibrarySection::LikedSongs, cx);
         let recent = library_page(LibrarySection::Recent, cx);
-        let playlists = cx.new(library_pages::PlaylistsPage::new);
+        let playlists = cx.new(|cx| library_pages::PlaylistsPage::new(window, cx));
         let search = cx.new(|cx| catalog::SearchPage::new(backend.clone(), cx));
         let playlist = cx.new(|cx| catalog::PlaylistPage::new(backend.clone(), window, cx));
         let artist = cx.new(|cx| catalog::ArtistPage::new(backend.clone(), cx));
@@ -460,6 +460,8 @@ impl Workspace {
             .update(cx, |bar, cx| bar.set_content_width(content, cx));
         self.toolbar
             .update(cx, |toolbar, cx| toolbar.set_content_width(content, cx));
+        self.playlists
+            .update(cx, |page, cx| page.set_content_width(content, cx));
         for list in self.track_lists(cx) {
             list.update(cx, |list, cx| list.set_content_width(content, cx));
         }

@@ -55,7 +55,7 @@ pub(super) struct TrackList {
     order: Arc<[usize]>,
     /// Visible row positions in the full sorted order. Filtering never changes the queue.
     visible: Vec<usize>,
-    filter_words: Vec<String>,
+    filter: SearchQuery,
     scroll_handle: UniformListScrollHandle,
     /// What is being shown, and so how playback starting from a row is
     /// reported.
@@ -90,7 +90,7 @@ impl TrackList {
             listed: Arc::default(),
             order: Arc::default(),
             visible: Vec::new(),
-            filter_words: Vec::new(),
+            filter: SearchQuery::default(),
             scroll_handle: UniformListScrollHandle::new(),
             context: ListContext::default(),
             sort: None,
@@ -172,14 +172,11 @@ impl TrackList {
 
     /// Filters visible rows while retaining the complete sorted playback context.
     pub(super) fn set_filter(&mut self, query: &str, cx: &mut Context<Self>) {
-        let words = query
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>();
-        if self.filter_words == words {
+        let filter = SearchQuery::new(query);
+        if self.filter == filter {
             return;
         }
-        self.filter_words = words;
+        self.filter = filter;
         self.menu_open = None;
         self.refresh_visible();
         self.scroll_handle
@@ -194,14 +191,9 @@ impl TrackList {
             .enumerate()
             .filter_map(|(position, &default_index)| {
                 let track = &self.listed[default_index].track;
-                let matches = self.filter_words.is_empty() || {
-                    let fields =
-                        [&track.title, &track.artist, &track.album].map(|text| text.to_lowercase());
-                    self.filter_words
-                        .iter()
-                        .all(|word| fields.iter().any(|field| field.contains(word)))
-                };
-                matches.then_some(position)
+                self.filter
+                    .matches([&track.title, &track.artist, &track.album].map(String::as_str))
+                    .then_some(position)
             })
             .collect();
     }
@@ -667,11 +659,13 @@ impl PlaylistList {
                 children,
                 expanded,
             } => track_row::FolderRow::new(index, edges, name, children, depth, expanded, palette)
-                .on_toggle(cx.listener(move |this, _, _, cx| {
-                    let uri = uri.clone();
-                    this.library
-                        .update(cx, |library, cx| library.toggle_folder(&uri, cx));
-                }))
+                .when(!self.library.read(cx).filtering(), |row| {
+                    row.on_toggle(cx.listener(move |this, _, _, cx| {
+                        let uri = uri.clone();
+                        this.library
+                            .update(cx, |library, cx| library.toggle_folder(&uri, cx));
+                    }))
+                })
                 .when_some(drag, track_row::FolderRow::draggable)
                 .into_any_element(),
         }

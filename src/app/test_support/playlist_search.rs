@@ -223,9 +223,17 @@ fn typing_and_clearing_playlist_search_filters_rows_without_commands() {
     let mut fixture = Fixture::new(false);
     let _stream = fixture.open_playlist("searchable", vec![track(10), track(11)]);
     fixture.filter_playlist("12");
-    fixture.update(|window, cx| {
+    fixture.update(|window, _| {
         assert!(window.try_find(("spotify-track", 0usize)).is_none());
         assert!(window.find(("spotify-track", 1usize)).visible());
+    });
+    fixture.press("escape");
+    fixture.update(|window, _| {
+        assert_eq!(window.find("playlist-search-input").value(), Some(""));
+        assert!(window.find(("spotify-track", 0usize)).visible());
+    });
+    fixture.filter_playlist("12");
+    fixture.update(|window, cx| {
         window.within("playlist-search-input").click("clean", cx);
     });
     fixture.update(|window, _| {
@@ -347,11 +355,6 @@ fn another_playlist_resets_search_but_refreshing_the_same_playlist_keeps_it() {
     });
     fixture.no_commands();
 }
-
-#[cfg(target_os = "macos")]
-const SECONDARY_F: &str = "cmd-f";
-#[cfg(not(target_os = "macos"))]
-const SECONDARY_F: &str = "ctrl-f";
 
 #[test]
 fn playlist_shortcut_focuses_local_search_and_keeps_global_search_and_editor_keys() {
