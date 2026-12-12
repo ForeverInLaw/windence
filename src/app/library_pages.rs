@@ -339,15 +339,15 @@ const PLAYLIST_SEARCH_LABEL: &str = "Search in Your Library";
 impl Render for PlaylistsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = appearance::Appearance::palette(cx);
-        let (rows, loaded, detail) = {
+        let (rows, loaded, searching, detail) = {
             let library = self.library.read(cx);
             (
                 library.playlist_rows().clone(),
                 library.loaded(),
+                library.filtering(),
                 components::revalidating_detail("Your Spotify playlists", library.reloading()),
             )
         };
-        let searching = !self.search_input.read(cx).value().trim().is_empty();
         let content = if rows.is_empty() && searching {
             components::empty_state(palette, "No playlists match your search")
                 .id("playlist-library-no-results")

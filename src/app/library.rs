@@ -200,11 +200,16 @@ impl Library {
         }
     }
 
+    /// Whether the playlist list is narrowed to a search.
+    pub(super) fn filtering(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
     /// Opens or closes a folder in place, and remembers which it is. While
     /// the list is filtered every folder it draws is held open, so there is
     /// nothing to toggle.
     pub(super) fn toggle_folder(&mut self, uri: &str, cx: &mut Context<Self>) {
-        if !self.filter.is_empty() {
+        if self.filtering() {
             return;
         }
         if !self.expanded_folders.remove(uri) {
@@ -226,8 +231,8 @@ impl Library {
     }
 
     /// Rebuilds the drawn order. Every path that changes the index, the
-    /// playlists, the sort, the filter or the open folders ends here, so the rows and
-    /// what they came from cannot disagree.
+    /// playlists, the sort, the filter or the open folders ends here, so the
+    /// rows and what they came from cannot disagree.
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
         let rows = library_index::rows(
             &self.index,
