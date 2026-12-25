@@ -1093,8 +1093,8 @@ fn icon_buttons_announce_their_actions_in_human_words() {
             ("next", "Next track"),
             ("previous", "Previous track"),
             ("volume", "Mute"),
-            ("queue-toggle", "Queue"),
-            ("shuffle-toggle", "Shuffle"),
+            ("queue-toggle", "Open queue"),
+            ("shuffle-toggle", "Turn on shuffle"),
             // The transport button is state-dependent: the fixture starts
             // paused, so it offers to play.
             ("play-toggle", "Play"),
@@ -1128,6 +1128,7 @@ fn icon_buttons_announce_their_actions_in_human_words() {
     fixture.update(|window, cx| window.click("queue-toggle", cx));
     fixture.update(|window, _| {
         assert_eq!(window.find("close-queue").label(), Some("Close queue"));
+        assert_eq!(window.find("queue-toggle").label(), Some("Close queue"));
     });
     fixture.no_commands();
 }

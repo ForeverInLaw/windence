@@ -497,7 +497,8 @@ pub(super) fn icon_button_with(
 }
 
 /// An icon button that stays switched on: a quiet fill and the accent say
-/// so, the way a playing track says it in its list.
+/// so, the way a playing track says it in its list. The label names what a
+/// click does next, so it changes with the state too.
 pub(super) fn icon_toggle(
     palette: CadencePalette,
     id: impl Into<ElementId>,
@@ -716,7 +717,8 @@ pub(super) fn empty_state(palette: CadencePalette, text: impl Into<SharedString>
         .rounded(px(12.))
         .bg(rgb(palette.surface_hover))
         .text_size(px(14.))
-        .text_color(rgb(palette.text_muted))
+        // Muted text is too faint on this fill in the light theme.
+        .text_color(rgb(palette.text))
         .child(text.into())
 }
 

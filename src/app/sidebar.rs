@@ -3,7 +3,7 @@ use super::*;
 use super::icons::CadenceIcon;
 use gpui_kit::base::{Button, ElementExt as _, Placement, TooltipOverlay, TooltipRequest};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{MouseButton, SharedString, TestSupportExt as _};
+use gpui_kit::{Bounds, MouseButton, SharedString, TestSupportExt as _};
 
 /// Empty space above the brand row; also the height of the drag strips that
 /// surround the Windows traffic lights floating inside it.
@@ -65,6 +65,8 @@ pub(super) struct Sidebar {
     /// The row the hint is for. Moving between rows reports the new one
     /// before the old one is left, which must not take the new hint down.
     hinted: Option<ElementId>,
+    /// The collapsed rail's row the keyboard is on.
+    keyboard_row: Option<ElementId>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -196,6 +198,7 @@ impl Sidebar {
                 })
             }),
             hinted: None,
+            keyboard_row: None,
         }
     }
 
@@ -249,6 +252,7 @@ impl Sidebar {
             sidebar_transition_duration(current_width, target_width, expanded_width);
         self.collapsed = collapsed;
         self.hints.update(cx, |hints, cx| hints.hide(cx));
+        self.keyboard_row = None;
         self.transition_generation = self.transition_generation.wrapping_add(1);
         if let Some(Err(error)) = services::AppServices::set_sidebar_collapsed(collapsed, cx) {
             cx.emit(SidebarEvent::Failed(format!(
@@ -258,45 +262,90 @@ impl Sidebar {
         cx.notify();
     }
 
+    fn show_hint(
+        &mut self,
+        id: ElementId,
+        name: SharedString,
+        beside: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hinted = Some(id);
+        let request = TooltipRequest::new(beside, move |window, cx| {
+            Tooltip::new(name.clone()).build(window, cx)
+        })
+        .with_placement(Placement::Right);
+        self.hints
+            .update(cx, |hints, cx| hints.request_show(request, window, cx));
+    }
+
+    /// Takes the hint down, unless another row has it by now.
+    fn drop_hint(&mut self, id: &ElementId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hinted.as_ref() == Some(id) {
+            self.hinted = None;
+            self.hints
+                .update(cx, |hints, cx| hints.request_hide(window, cx));
+        }
+    }
+
     /// The clickable part of a rail row. On the collapsed rail it is only as
-    /// wide as the rail, and says its name when pointed at.
+    /// wide as the rail, and says its name when the pointer or the keyboard
+    /// is on it.
     fn rail_button(
         &self,
         palette: CadencePalette,
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
         fold: Fold,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Button {
         let (id, name) = (id.into(), name.into());
+        let focus = window
+            .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
         let button = components::button(palette, id.clone())
             .flex_none()
             .justify_start()
+            .track_focus(&focus)
             .aria_label(name.clone());
         if !fold.collapsed() {
             return button.w_full();
         }
-        let bounds = Rc::new(Cell::new(gpui_kit::Bounds::default()));
+        let bounds = Rc::new(Cell::new(Bounds::default()));
         button
             .w(px(COLLAPSED_SIDEBAR_WIDTH - 2. * SIDEBAR_CONTENT_PAD))
             .on_prepaint({
-                let bounds = bounds.clone();
-                move |at, _, _| bounds.set(at)
+                let (bounds, sidebar) = (bounds.clone(), cx.entity());
+                let (id, name) = (id.clone(), name.clone());
+                move |at, window, cx| {
+                    bounds.set(at);
+                    // Follows the focus ring, which a click does not show.
+                    let here = focus.is_focused(window) && window.last_input_was_keyboard();
+                    if here == (sidebar.read(cx).keyboard_row.as_ref() == Some(&id)) {
+                        return;
+                    }
+                    window.defer(cx, move |window, cx| {
+                        sidebar.update(cx, |this, cx| {
+                            if here {
+                                this.keyboard_row = Some(id.clone());
+                                this.show_hint(id, name, at, window, cx);
+                            } else {
+                                if this.keyboard_row.as_ref() == Some(&id) {
+                                    this.keyboard_row = None;
+                                }
+                                this.drop_hint(&id, window, cx);
+                            }
+                        });
+                    });
+                }
             })
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 if *hovered {
-                    this.hinted = Some(id.clone());
-                    let name = name.clone();
-                    let request = TooltipRequest::new(bounds.get(), move |window, cx| {
-                        Tooltip::new(name.clone()).build(window, cx)
-                    })
-                    .with_placement(Placement::Right);
-                    this.hints
-                        .update(cx, |hints, cx| hints.request_show(request, window, cx));
-                } else if this.hinted.as_ref() == Some(&id) {
-                    this.hinted = None;
-                    this.hints
-                        .update(cx, |hints, cx| hints.request_hide(window, cx));
+                    this.show_hint(id.clone(), name.clone(), bounds.get(), window, cx);
+                } else {
+                    this.drop_hint(&id, window, cx);
                 }
             }))
             .on_mouse_down(
@@ -312,11 +361,12 @@ impl Sidebar {
         &self,
         index: usize,
         row: library_index::LibraryRow,
-        palette: CadencePalette,
         origin: Route,
         fold: Fold,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let palette = appearance::Appearance::palette(cx);
         let pad = NAV_ROW_PAD + row.depth() as f32 * 12.;
         let button = self
             .rail_button(
@@ -324,6 +374,7 @@ impl Sidebar {
                 ("pinned-item", index),
                 row.label().to_owned(),
                 fold,
+                window,
                 cx,
             )
             .h(px(36.))
@@ -417,7 +468,7 @@ impl Sidebar {
         }
     }
 
-    fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = appearance::Appearance::palette(cx);
         let route = self.route;
         let collapsed = self.collapsed;
@@ -445,6 +496,7 @@ impl Sidebar {
                         icon: CadenceIcon,
                         selected_icon: CadenceIcon,
                         target: NavTarget,
+                        window: &mut Window,
                         cx: &mut Context<Self>| {
             let selected = match target {
                 NavTarget::Route(target) => {
@@ -479,7 +531,7 @@ impl Sidebar {
                 NAV_ROW_PAD,
                 NAV_GLYPH_WIDTH,
             );
-            self.rail_button(palette, id, label, fold, cx)
+            self.rail_button(palette, id, label, fold, window, cx)
                 .h(px(42.))
                 .text_color(rgb(if selected {
                     palette.text_primary
@@ -502,7 +554,7 @@ impl Sidebar {
             .iter()
             .cloned()
             .enumerate()
-            .map(|(index, row)| self.pinned_row(index, row, palette, pinned_origin, fold, cx))
+            .map(|(index, row)| self.pinned_row(index, row, pinned_origin, fold, window, cx))
             .collect();
         // On the collapsed rail the mark turns into the arrow that opens it.
         let mark = div()
@@ -567,6 +619,7 @@ impl Sidebar {
                     "Collapse sidebar"
                 },
                 fold,
+                window,
                 cx,
             )
             .group("sidebar-toggle")
@@ -645,6 +698,7 @@ impl Sidebar {
                                         CadenceIcon::House,
                                         CadenceIcon::House,
                                         NavTarget::Route(Route::Home),
+                                        window,
                                         cx,
                                     ))
                                     .child(fold.heading(palette, "Library", LIBRARY_HEADING_HEIGHT))
@@ -654,6 +708,7 @@ impl Sidebar {
                                         CadenceIcon::Heart,
                                         CadenceIcon::HeartFill,
                                         NavTarget::Route(Route::LikedSongs),
+                                        window,
                                         cx,
                                     ))
                                     .child(nav_item(
@@ -662,6 +717,7 @@ impl Sidebar {
                                         CadenceIcon::ListMusic,
                                         CadenceIcon::ListMusic,
                                         NavTarget::Route(Route::Playlists),
+                                        window,
                                         cx,
                                     ))
                                     .child(nav_item(
@@ -670,6 +726,7 @@ impl Sidebar {
                                         CadenceIcon::Clock,
                                         CadenceIcon::Clock,
                                         NavTarget::Route(Route::Recent),
+                                        window,
                                         cx,
                                     ))
                                     .child(nav_item(
@@ -678,6 +735,7 @@ impl Sidebar {
                                         CadenceIcon::Headphones,
                                         CadenceIcon::Headphones,
                                         NavTarget::DjX,
+                                        window,
                                         cx,
                                     ))
                                     .when(!pinned.is_empty(), |rows| {
@@ -705,11 +763,11 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .h_full()
             .flex_none()
-            .child(self.panel(cx))
+            .child(self.panel(window, cx))
             // Outside the panel, which cuts off whatever leaves the rail.
             .child(self.hints.clone())
     }

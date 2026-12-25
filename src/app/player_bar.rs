@@ -522,7 +522,11 @@ impl PlayerBar {
                             palette,
                             "queue-toggle",
                             CadenceIcon::ListMusic,
-                            "Queue",
+                            if self.queue_open {
+                                "Close queue"
+                            } else {
+                                "Open queue"
+                            },
                             self.queue_open,
                         )
                         .track_focus(&self.queue_focus)
@@ -638,9 +642,14 @@ fn shuffle_toggle(
     smart_supported: bool,
 ) -> gpui_kit::base::Button {
     let active = mode.shuffles();
-    let (icon, label) = match mode {
-        ShuffleMode::Smart => (CadenceIcon::Sparkles, "Smart shuffle"),
-        _ => (CadenceIcon::Shuffle, "Shuffle"),
+    let icon = match mode {
+        ShuffleMode::Smart => CadenceIcon::Sparkles,
+        _ => CadenceIcon::Shuffle,
+    };
+    let label = match mode.toggled(smart_supported) {
+        ShuffleMode::Off => "Turn off shuffle",
+        ShuffleMode::Shuffle => "Turn on shuffle",
+        ShuffleMode::Smart => "Turn on Smart Shuffle",
     };
     components::icon_toggle(palette, "shuffle-toggle", icon, label, active)
         .disabled(!supported)

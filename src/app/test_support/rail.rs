@@ -52,3 +52,25 @@ fn the_collapsed_rail_keeps_pinned_playlists_in_reach() {
     assert_eq!(fixture.route(), Route::Playlist);
     fixture.update(|window, _| assert!(window.try_find("rail-hint").is_none()));
 }
+
+/// The keyboard gets the same names as the pointer, and moving on to the
+/// next row brings that row's own.
+#[test]
+fn the_collapsed_rail_names_the_row_the_keyboard_is_on() {
+    let mut fixture = Fixture::new(false);
+    fixture.update(|window, cx| window.click("sidebar-toggle", cx));
+    let mut tops = Vec::new();
+    for row in ["nav-library", "nav-playlist"] {
+        fixture.tab_to(row);
+        fixture.cx.advance_clock(Duration::from_millis(600));
+        tops.push(fixture.update(|window, _| {
+            let hint = window.find("rail-hint").bounds();
+            assert!(hint.left() >= window.find(row).bounds().right());
+            hint.top()
+        }));
+    }
+    assert!(tops[1] > tops[0]);
+    fixture.tab_to("queue-toggle");
+    fixture.cx.advance_clock(Duration::from_millis(600));
+    fixture.update(|window, _| assert!(window.try_find("rail-hint").is_none()));
+}
