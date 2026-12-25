@@ -12,13 +12,16 @@ impl Workspace {
         self.navigate(Route::Search, cx);
     }
 
-    pub(super) fn open_playlist_search(
+    pub(super) fn open_page_search(
         &mut self,
-        _: &OpenPlaylistSearch,
+        _: &OpenPageSearch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match self.router.route() {
+            Route::LikedSongs => self
+                .liked_songs
+                .update(cx, |page, cx| page.focus_search(window, cx)),
             Route::Playlist => self
                 .playlist
                 .update(cx, |page, cx| page.focus_search(window, cx)),
@@ -188,6 +191,10 @@ impl Workspace {
         self.toolbar
             .update(cx, |toolbar, cx| toolbar.clear_search(window, cx));
         self.home.update(cx, |page, cx| page.clear(cx));
+        self.liked_songs
+            .update(cx, |page, cx| page.clear_search(window, cx));
+        self.playlists
+            .update(cx, |page, cx| page.clear_search(window, cx));
         self.search.update(cx, |page, cx| page.clear(cx));
         self.playlist.update(cx, |page, cx| page.clear(window, cx));
         self.artist.update(cx, |page, cx| page.clear(cx));

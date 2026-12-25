@@ -459,15 +459,7 @@ fn route_playlist_and_account_changes_drop_the_previous_stream_and_pending_play(
             }
             "playlist" => fixture.open_playlist("replacement", vec![track(90)]),
             _ => {
-                let workspace = fixture.workspace.clone().expect("workspace fixture");
-                fixture.update(|window, cx| {
-                    workspace
-                        .upgrade()
-                        .expect("live workspace")
-                        .update(cx, |workspace, cx| {
-                            workspace.clear_account_data(window, cx);
-                        });
-                });
+                fixture.clear_account();
                 None
             }
         };

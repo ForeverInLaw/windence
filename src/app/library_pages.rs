@@ -1,6 +1,5 @@
 use super::*;
 
-use super::icons::CadenceIcon;
 use gpui_kit::TestSupportExt as _;
 use page::PageEvent;
 
@@ -16,6 +15,18 @@ pub(super) enum LibrarySection {
 
 /// The persistence key under which Liked Songs remembers its sort.
 const LIKED_SORT_KEY: &str = "liked";
+
+const LIKED_SEARCH: components::HeadingSearchSpec = components::HeadingSearchSpec {
+    input: "liked-search-input",
+    open: "liked-search-open",
+    label: "Search in Liked Songs",
+};
+
+const PLAYLISTS_SEARCH: components::HeadingSearchSpec = components::HeadingSearchSpec {
+    input: "playlist-library-search-input",
+    open: "playlist-library-search-open",
+    label: "Search in Your Library",
+};
 
 impl LibrarySection {
     fn page_id(self) -> &'static str {
@@ -69,6 +80,14 @@ impl LibrarySection {
         }
     }
 
+    /// Which lists can be searched. The local history cannot.
+    fn search_spec(self) -> Option<components::HeadingSearchSpec> {
+        match self {
+            Self::LikedSongs => Some(LIKED_SEARCH),
+            Self::Recent => None,
+        }
+    }
+
     /// Whether an empty collection means "nothing here" rather than "not yet".
     /// Liked songs come from Spotify; the history is local state.
     fn loaded(self, library: &library::Library) -> bool {
@@ -98,19 +117,57 @@ pub(super) struct LibraryTracksPage {
     section: LibrarySection,
     library: Entity<library::Library>,
     tracks: Entity<track_list::TrackList>,
+    search: Option<components::HeadingSearch>,
     _tracks_subscription: Subscription,
+    _search_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<PageEvent> for LibraryTracksPage {}
 
 impl LibraryTracksPage {
-    pub(super) fn new(section: LibrarySection, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        section: LibrarySection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tracks = cx.new(|cx| track_list::TrackList::new(cx));
+        let search = section
+            .search_spec()
+            .map(|spec| components::HeadingSearch::new(spec, window, cx));
+        let search_subscription = search.as_ref().map(|search| {
+            cx.subscribe(search.input(), |page, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value();
+                    page.tracks
+                        .update(cx, |list, cx| list.set_filter(&query, cx));
+                    cx.notify();
+                }
+            })
+        });
         Self {
             section,
             library: services::AppServices::library(cx),
             _tracks_subscription: page::forward(&tracks, cx),
+            _search_subscription: search_subscription,
+            search,
             tracks,
+        }
+    }
+
+    /// Focuses the search field, when the page is showing one.
+    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(search) = &self.search
+            && !self.section.tracks(self.library.read(cx)).is_empty()
+        {
+            search.focus(window, cx);
+        }
+    }
+
+    /// Forgets the search, for when the account behind the page is changing.
+    pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(search) = &self.search {
+            search.clear(window, cx);
+            self.tracks.update(cx, |list, cx| list.set_filter("", cx));
         }
     }
 
@@ -126,7 +183,7 @@ impl LibraryTracksPage {
 }
 
 impl Render for LibraryTracksPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = appearance::Appearance::palette(cx);
         let section = self.section;
         let (tracks, loaded, detail) = {
@@ -138,6 +195,16 @@ impl Render for LibraryTracksPage {
                 section.detail(library, tracks.len()),
             )
         };
+        let (heading_search, row_search) = self
+            .search
+            .as_ref()
+            .filter(|_| !tracks.is_empty())
+            .map(|search| {
+                let width = self.tracks.read(cx).content_width();
+                let slots = search.slots(palette, width, window, cx);
+                (slots.heading, slots.row)
+            })
+            .unwrap_or_default();
         let content = if tracks.is_empty() {
             let message = if loaded {
                 section.empty_message()
@@ -162,7 +229,10 @@ impl Render for LibraryTracksPage {
 
         components::page(section.page_id())
             .pt(px(12.))
-            .child(components::page_heading(palette, section.title(), detail))
+            .child(
+                components::page_heading(palette, section.title(), detail).children(heading_search),
+            )
+            .children(row_search)
             .child(content)
     }
 }
@@ -173,7 +243,7 @@ pub(super) struct PlaylistsPage {
     playlists: Entity<track_list::PlaylistList>,
     /// Whether the sort menu is open. A click anywhere else closes it.
     sort_menu_open: bool,
-    search_input: Entity<InputState>,
+    search: components::HeadingSearch,
     /// Counts the searches typed, so each new one shows its matches from
     /// the top instead of where the last list was scrolled.
     search_generation: usize,
@@ -190,13 +260,9 @@ impl PlaylistsPage {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let playlists = cx.new(|cx| track_list::PlaylistList::new(cx));
         let library = services::AppServices::library(cx);
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(PLAYLIST_SEARCH_LABEL)
-                .clean_on_escape()
-        });
+        let search = components::HeadingSearch::new(PLAYLISTS_SEARCH, window, cx);
         let search_subscription =
-            cx.subscribe(&search_input, |page, input, event: &InputEvent, cx| {
+            cx.subscribe(search.input(), |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let query = input.read(cx).value();
                     page.search_generation += 1;
@@ -210,7 +276,7 @@ impl PlaylistsPage {
         Self {
             library,
             sort_menu_open: false,
-            search_input,
+            search,
             search_generation: 0,
             // Replaced with the real value before the first paint.
             content_width: 0.,
@@ -229,20 +295,14 @@ impl PlaylistsPage {
     }
 
     pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.search_input.read(cx).focus_handle(cx), cx);
+        self.search.focus(window, cx);
     }
 
-    /// The field that narrows the list, sized by the caller.
-    fn search_field(&self, palette: CadencePalette, window: &Window, cx: &App) -> Stateful<Div> {
-        components::search_field(
-            palette,
-            &self.search_input,
-            "playlist-library-search-input",
-            PLAYLIST_SEARCH_LABEL,
-            window,
-            cx,
-        )
-        .id("playlist-library-search-field")
+    /// Forgets the search, for when the account behind the page is changing.
+    pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.clear(window, cx);
+        self.library
+            .update(cx, |library, cx| library.set_playlist_filter("", cx));
     }
 
     /// Takes down the sort menu, for a route change no click drove.
@@ -333,9 +393,6 @@ impl PlaylistsPage {
     }
 }
 
-/// The placeholder and accessible name of the playlist list's search field.
-const PLAYLIST_SEARCH_LABEL: &str = "Search in Your Library";
-
 impl Render for PlaylistsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = appearance::Appearance::palette(cx);
@@ -366,40 +423,7 @@ impl Render for PlaylistsPage {
             });
             self.playlists.clone().into_any_element()
         };
-        // A wide page keeps the field beside the sort. A narrow one has no
-        // room there: it shows a magnifier, and the open field takes its
-        // own row under the heading.
-        let narrow = uses_compact_content_layout(self.content_width);
-        let search_open = {
-            let input = self.search_input.read(cx);
-            !input.value().is_empty() || input.focus_handle(cx).is_focused(window)
-        };
-        let header_search = if !narrow {
-            Some(
-                self.search_field(palette, window, cx)
-                    .w(px(260.))
-                    .into_any_element(),
-            )
-        } else if !search_open {
-            Some(
-                components::icon_button(
-                    palette,
-                    "playlist-library-search-open",
-                    CadenceIcon::Search,
-                    PLAYLIST_SEARCH_LABEL,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
-                .into_any_element(),
-            )
-        } else {
-            None
-        };
-        let row_search = (narrow && search_open).then(|| {
-            self.search_field(palette, window, cx)
-                .w_full()
-                .max_w(px(400.))
-                .mb(px(16.))
-        });
+        let search = self.search.slots(palette, self.content_width, window, cx);
         let sort_control = self.sort_control(palette, cx);
 
         components::page("playlists-page")
@@ -410,11 +434,11 @@ impl Render for PlaylistsPage {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .children(header_search)
+                        .children(search.heading)
                         .child(div().flex_none().child(sort_control)),
                 ),
             )
-            .children(row_search)
+            .children(search.row)
             .child(content)
     }
 }

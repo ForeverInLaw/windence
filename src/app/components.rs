@@ -93,6 +93,112 @@ pub(super) fn search_field(
         )
 }
 
+/// The element ids and wording that tell one [`HeadingSearch`] from another.
+#[derive(Clone, Copy)]
+pub(super) struct HeadingSearchSpec {
+    pub(super) input: &'static str,
+    /// The magnifier an idle field folds into on a narrow page.
+    pub(super) open: &'static str,
+    /// The placeholder and accessible name of the field.
+    pub(super) label: &'static str,
+}
+
+/// The local search of a page that opens with a plain heading.
+///
+/// A wide page keeps the field in the heading. A narrow one has no room
+/// there: it shows a magnifier, and the open field takes its own row under
+/// the heading. The page subscribes to `input` and does the filtering.
+pub(super) struct HeadingSearch {
+    input: Entity<InputState>,
+    spec: HeadingSearchSpec,
+}
+
+/// Where the search is drawn this frame: in the heading or in the row under
+/// it.
+pub(super) struct HeadingSearchSlots {
+    pub(super) heading: Option<AnyElement>,
+    pub(super) row: Option<AnyElement>,
+}
+
+impl HeadingSearch {
+    pub(super) fn new(spec: HeadingSearchSpec, window: &mut Window, cx: &mut App) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(spec.label)
+                .clean_on_escape()
+        });
+        Self { input, spec }
+    }
+
+    pub(super) fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+    }
+
+    /// Empties the field. The page drops its own filter alongside, because
+    /// a value set from code reports no change.
+    pub(super) fn clear(&self, window: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    /// Lays the search out for a page whose content is `content_width` wide.
+    pub(super) fn slots(
+        &self,
+        palette: CadencePalette,
+        content_width: f32,
+        window: &Window,
+        cx: &App,
+    ) -> HeadingSearchSlots {
+        let field = || {
+            search_field(
+                palette,
+                &self.input,
+                self.spec.input,
+                self.spec.label,
+                window,
+                cx,
+            )
+        };
+        if !uses_compact_content_layout(content_width) {
+            return HeadingSearchSlots {
+                heading: Some(field().w(px(260.)).into_any_element()),
+                row: None,
+            };
+        }
+        let input = self.input.read(cx);
+        let focus_handle = input.focus_handle(cx);
+        if !input.value().is_empty() || focus_handle.is_focused(window) {
+            return HeadingSearchSlots {
+                heading: None,
+                row: Some(
+                    field()
+                        .w_full()
+                        .max_w(px(400.))
+                        .mb(px(16.))
+                        .into_any_element(),
+                ),
+            };
+        }
+        HeadingSearchSlots {
+            heading: Some(
+                icon_button(
+                    palette,
+                    self.spec.open,
+                    CadenceIcon::Search,
+                    self.spec.label,
+                )
+                .on_click(move |_, window, cx| window.focus(&focus_handle, cx))
+                .into_any_element(),
+            ),
+            row: None,
+        }
+    }
+}
+
 /// A pinned row on its way to a new place in the section.
 ///
 /// The payload carries the pin being dragged; the row it is dropped on says

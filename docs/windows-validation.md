@@ -121,6 +121,13 @@ survive. Older comparison artifacts keep their original Cadence filenames.
       scrolling returns to the first matching row. While another playlist
       loads, Play and Shuffle cannot start the previous playlist. The same
       holds if loading fails or the new playlist is empty.
+- [ ] On Liked Songs, search by title, artist and album. Ctrl+F focuses the
+      field, and Escape or the clear button restores the rows. A found track
+      starts in the full Liked Songs queue. The search stays when you visit
+      another page and return. In a narrow window the empty field folds into
+      a magnifier, and the open field takes its own row under the heading.
+- [ ] Sign out with a search typed on Liked Songs and on the Playlists page.
+      After signing in again, both fields are empty and all rows show.
 - [ ] On the Playlists page, search by playlist name or owner, ignoring
       case and accents ("moe" finds "Moë"). Matches inside folders show
       under their folders, drawn open; a folder that matches by name shows

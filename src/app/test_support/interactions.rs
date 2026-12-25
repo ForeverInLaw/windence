@@ -1,5 +1,7 @@
 #[path = "library_search.rs"]
 mod library_search;
+#[path = "liked_search.rs"]
+mod liked_search;
 #[path = "playlist_search.rs"]
 mod playlist_search;
 
@@ -131,6 +133,32 @@ impl Fixture {
                 .router
                 .route()
         })
+    }
+
+    fn clear_account(&mut self) {
+        let workspace = self.workspace.clone().expect("workspace fixture");
+        self.update(|window, cx| {
+            workspace
+                .upgrade()
+                .expect("live workspace")
+                .update(cx, |workspace, cx| workspace.clear_account_data(window, cx));
+        });
+    }
+
+    /// Opens a page's heading search, through its magnifier when it is
+    /// folded, and checks that the field fits a window `width` wide.
+    fn open_heading_search(&mut self, input: &'static str, magnifier: &'static str, width: f32) {
+        let folded = self.update(|window, _| window.try_find(magnifier).is_some());
+        if folded {
+            self.update(|window, cx| window.click(magnifier, cx));
+        }
+        self.update(|window, _| {
+            let input = window.find(input);
+            let field = input.bounds();
+            assert!(field.size.width > px(100.), "field too narrow at {width}");
+            assert!(field.right() <= px(width - 32.), "field clipped at {width}");
+            assert_eq!(input.focused(), Some(folded), "focus at {width}");
+        });
     }
 
     fn play(&mut self, current: model::Track) {
