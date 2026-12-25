@@ -57,7 +57,7 @@ actions!(
     cadence,
     [
         OpenSearch,
-        OpenPlaylistSearch,
+        OpenPageSearch,
         TogglePlayback,
         SeekBack,
         SeekForward,

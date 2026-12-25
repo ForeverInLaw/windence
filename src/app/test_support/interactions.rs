@@ -1,5 +1,7 @@
 #[path = "library_search.rs"]
 mod library_search;
+#[path = "liked_search.rs"]
+mod liked_search;
 #[path = "playlist_search.rs"]
 mod playlist_search;
 

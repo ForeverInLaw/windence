@@ -60,7 +60,8 @@ data and Spotify access.
 ## Features
 
 - Spotify Home, saved tracks, playlists, artists and albums.
-- Search across Spotify, within a playlist, and through your own playlists.
+- Search across Spotify, within a playlist or your liked songs, and through your
+  own playlists.
 - Playlist pages and a local cache for faster browsing.
 - Queue, playback history, shuffle, Smart Shuffle and track radio.
 - Windows system media controls (SMTC).

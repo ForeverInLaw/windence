@@ -100,12 +100,12 @@ impl Workspace {
             }),
         );
         let backend = services::AppServices::backend(cx);
-        let library_page = |section, cx: &mut Context<Self>| {
-            cx.new(|cx| library_pages::LibraryTracksPage::new(section, cx))
+        let library_page = |section, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| library_pages::LibraryTracksPage::new(section, window, cx))
         };
         let home = cx.new(|cx| home::HomePage::new(backend.clone(), cx));
-        let liked_songs = library_page(LibrarySection::LikedSongs, cx);
-        let recent = library_page(LibrarySection::Recent, cx);
+        let liked_songs = library_page(LibrarySection::LikedSongs, window, cx);
+        let recent = library_page(LibrarySection::Recent, window, cx);
         let playlists = cx.new(|cx| library_pages::PlaylistsPage::new(window, cx));
         let search = cx.new(|cx| catalog::SearchPage::new(backend.clone(), cx));
         let playlist = cx.new(|cx| catalog::PlaylistPage::new(backend.clone(), window, cx));
@@ -506,7 +506,7 @@ impl Render for Workspace {
             .key_context("Cadence")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::open_search))
-            .on_action(cx.listener(Self::open_playlist_search))
+            .on_action(cx.listener(Self::open_page_search))
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::dismiss_overlay))
             .on_action(cx.listener(Self::toggle_playback))
