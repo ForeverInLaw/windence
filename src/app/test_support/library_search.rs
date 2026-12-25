@@ -94,13 +94,7 @@ fn changing_accounts_clears_the_library_search() {
     fixture.update(|window, cx| window.input("moe", cx));
     assert_eq!(fixture.playlist_rows(), 1);
 
-    let workspace = fixture.workspace.clone().expect("workspace fixture");
-    fixture.update(|window, cx| {
-        workspace
-            .upgrade()
-            .expect("live workspace")
-            .update(cx, |workspace, cx| workspace.clear_account_data(window, cx));
-    });
+    fixture.clear_account();
     fixture.open_playlists();
     fixture.update(|window, _| {
         assert_eq!(
@@ -173,27 +167,20 @@ fn library_search_fits_every_tier_and_folds_when_narrow_and_idle() {
         );
         let mut fixture = Fixture::with_layout(cx, false, ThemePreference::Dark, width, collapsed);
         fixture.open_playlists();
-        let folded =
-            fixture.update(|window, _| window.try_find("playlist-library-search-open").is_some());
-        if folded {
-            fixture.update(|window, cx| window.click("playlist-library-search-open", cx));
-        }
+        fixture.open_heading_search(
+            "playlist-library-search-input",
+            "playlist-library-search-open",
+            width,
+        );
         fixture.update(|window, _| {
             let field = window.find("playlist-library-search-input").bounds();
             let sort = window.find("playlist-sort").bounds();
-            assert!(field.size.width > px(100.), "field too narrow at {width}");
             // Beside the sort when wide; on its own row under it when narrow.
             assert!(
                 field.right() <= sort.left() || field.top() >= sort.bottom(),
                 "field overlaps sort at {width}"
             );
-            assert!(field.right() <= px(width - 32.), "field clipped at {width}");
             assert!(sort.right() <= px(width - 32.), "sort clipped at {width}");
-            assert_eq!(
-                window.find("playlist-library-search-input").focused(),
-                Some(folded),
-                "focus at {width}"
-            );
         });
         fixture.no_commands();
     }

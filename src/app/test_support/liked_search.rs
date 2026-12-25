@@ -63,13 +63,7 @@ fn playing_a_found_liked_song_queues_the_whole_collection() {
 fn changing_accounts_clears_the_liked_search_and_hides_it_while_empty() {
     let mut fixture = Fixture::new(false);
     fixture.search_liked("song 3");
-    let workspace = fixture.workspace.clone().expect("workspace fixture");
-    fixture.update(|window, cx| {
-        workspace
-            .upgrade()
-            .expect("live workspace")
-            .update(cx, |workspace, cx| workspace.clear_account_data(window, cx));
-    });
+    fixture.clear_account();
     fixture.press(SECONDARY_F);
     fixture.update(|window, _| assert!(window.try_find("liked-search-input").is_none()));
 
@@ -88,20 +82,13 @@ fn liked_search_fits_every_tier_and_folds_when_narrow_and_idle() {
             Arc::new(assets::AppAssets),
         );
         let mut fixture = Fixture::with_layout(cx, false, ThemePreference::Dark, width, collapsed);
-        let folded = fixture.update(|window, _| window.try_find("liked-search-open").is_some());
-        if folded {
-            fixture.update(|window, cx| window.click("liked-search-open", cx));
-        }
+        fixture.open_heading_search("liked-search-input", "liked-search-open", width);
         fixture.update(|window, _| {
-            let input = window.find("liked-search-input");
-            let field = input.bounds();
-            assert!(field.size.width > px(100.), "field too narrow at {width}");
-            assert!(field.right() <= px(width - 32.), "field clipped at {width}");
+            let field = window.find("liked-search-input").bounds();
             assert!(
                 field.bottom() <= window.find("track-list").bounds().top(),
                 "field overlaps the list at {width}"
             );
-            assert_eq!(input.focused(), Some(folded), "focus at {width}");
         });
     }
 }
