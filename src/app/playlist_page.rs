@@ -657,7 +657,7 @@ impl Render for PlaylistPage {
                         176.,
                         components::LARGE_ARTWORK_RADIUS,
                         if is_dj {
-                            CadenceIcon::Bot
+                            CadenceIcon::Headphones
                         } else {
                             CadenceIcon::ListMusic
                         },

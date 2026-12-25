@@ -675,8 +675,8 @@ impl Sidebar {
                                     .child(nav_item(
                                         "nav-dj",
                                         dj::DISPLAY_NAME,
-                                        CadenceIcon::Bot,
-                                        CadenceIcon::Bot,
+                                        CadenceIcon::Headphones,
+                                        CadenceIcon::Headphones,
                                         NavTarget::DjX,
                                         cx,
                                     ))
