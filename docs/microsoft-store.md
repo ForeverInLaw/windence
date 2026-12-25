@@ -143,9 +143,9 @@ tagged version and GitHub-generated changes. They identify the MSIX as a Partner
 Center artifact. The Store installer downloads the version currently certified
 for the user's market; a new source tag does not skip certification.
 
-The README Windows screenshot was downloaded unchanged from the published
-[Windence Store listing](https://apps.microsoft.com/detail/9PJ0NRJRJWH8) on
-2026-10-14. It replaces the upstream Cadence screenshot.
+The README screenshots show version 1.6.0. The app's own code drew them in a
+test window on Linux, with the Windows window buttons turned on. The songs,
+artists and covers are made up, so no real artwork or account appears in them.
 
 ## Configure CI/CD
 

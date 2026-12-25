@@ -20,7 +20,9 @@
   · <a href="LICENSE">MIT license</a>
 </p>
 
-![Windence on Windows, showing Liked Songs and playback controls](assets/windence-windows.jpg)
+![Liked Songs in Windence, dark theme, with a song playing](assets/screenshots/liked-songs.webp)
+
+![The Home page in Windence, light theme](assets/screenshots/home.webp)
 
 ## Install
 
