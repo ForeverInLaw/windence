@@ -206,7 +206,7 @@ impl Render for LibraryTracksPage {
             })
             .unwrap_or_default();
         let content = if tracks.is_empty() && !loaded {
-            components::loading_list(palette, section.loading_message())
+            components::loading_list(palette, section.loading_message(), true)
         } else if tracks.is_empty() {
             components::empty_state(palette, section.empty_message()).into_any_element()
         } else {
@@ -404,7 +404,7 @@ impl Render for PlaylistsPage {
                 .test_support()
                 .into_any_element()
         } else if rows.is_empty() && !loaded {
-            components::loading_list(palette, "Loading playlists…")
+            components::loading_list(palette, "Loading playlists…", true)
         } else if rows.is_empty() {
             components::empty_state(palette, "No playlists yet").into_any_element()
         } else {

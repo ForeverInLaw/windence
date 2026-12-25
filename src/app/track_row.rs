@@ -198,6 +198,14 @@ fn ellipsized_line(text_size: f32) -> Div {
 
 pub(super) type RowCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// What the player is doing with a row's track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowPlayback {
+    Idle,
+    Playing,
+    Paused,
+}
+
 /// One track in a list.
 ///
 /// Stateless: the list that shows it decides whether it is current, liked
@@ -215,12 +223,16 @@ pub(super) struct TrackRow {
     columns: TrackTableColumns,
     /// The preformatted "3 weeks ago" label, when the context dates tracks.
     added_label: Option<SharedString>,
-    current: bool,
+    playback: RowPlayback,
+    /// Whether the row shows its cover. A page that already shows the one
+    /// cover all its rows share leaves it out.
+    artwork: bool,
     liked: bool,
     menu_open: bool,
     /// Rendered beside the actions button while the menu is open.
     menu: Option<AnyElement>,
     on_play: Option<RowCallback>,
+    on_open: Option<components::OpenPage>,
     on_liked: Option<RowCallback>,
     on_toggle_menu: Option<RowCallback>,
 }
@@ -242,11 +254,13 @@ impl TrackRow {
             image_cache,
             columns,
             added_label: None,
-            current: false,
+            playback: RowPlayback::Idle,
+            artwork: true,
             liked: false,
             menu_open: false,
             menu: None,
             on_play: None,
+            on_open: None,
             on_liked: None,
             on_toggle_menu: None,
         }
@@ -257,10 +271,22 @@ impl TrackRow {
         self
     }
 
-    /// Marks the row as the track currently playing, which also stops it
-    /// responding to clicks.
-    pub(super) fn current(mut self, current: bool) -> Self {
-        self.current = current;
+    pub(super) fn playback(mut self, playback: RowPlayback) -> Self {
+        self.playback = playback;
+        self
+    }
+
+    pub(super) fn artwork(mut self, artwork: bool) -> Self {
+        self.artwork = artwork;
+        self
+    }
+
+    /// Turns the artists and the album into links that raise their page.
+    pub(super) fn on_open(
+        mut self,
+        handler: impl Fn(&page::PageEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open = Some(Rc::new(handler));
         self
     }
 
@@ -314,10 +340,19 @@ impl RenderOnce for TrackRow {
             row_focus.contains_focused(window, cx) && window.last_input_was_keyboard();
         let row_group: SharedString =
             format!("spotify-track-row:{}:{index}", self.track.source_id).into();
-        let playable = self.on_play.is_some() && !self.current;
+        let current = self.playback != RowPlayback::Idle;
+        let playable = self.on_play.is_some();
         // The playing row's fill is a step lighter, so its quiet text is a
         // step stronger.
-        let detail_color = rgb(if self.current {
+        let album = self
+            .track
+            .album_ref
+            .clone()
+            .filter(|album| album.source_id.is_some());
+        // For the pointer only. The row menu opens the same pages from the
+        // keyboard, and three stops per row would bury the rest of the page.
+        let row_link = |id: ElementId| components::link(palette, id, window).tab_stop(false);
+        let detail_color = rgb(if current {
             palette.text
         } else {
             palette.text_muted
@@ -333,22 +368,22 @@ impl RenderOnce for TrackRow {
             // A press on the heart or the menu button inside would dim the
             // whole row along with it.
             .active(|style| style)
-            .when(self.current, |row| {
-                row.cursor_default().bg(rgb(palette.selected))
-            })
-            .when(!self.current, |row| {
+            .when(!playable, |row| row.cursor_default())
+            .when(current, |row| row.bg(rgb(palette.selected)))
+            .when(!current, |row| {
                 row.hover(|style| style.bg(rgb(palette.surface_hover)))
             })
             .child(
-                // The number gives way to a play glyph under the pointer:
-                // it says what a click on the row does.
+                // The number says where the track sits, or the speaker that
+                // it is sounding. Under the pointer either gives way to what
+                // a click on the row does.
                 div()
                     .relative()
                     .w(px(INDEX_COLUMN_WIDTH))
                     .flex_none()
                     .text_size(px(13.))
                     .font_features(components::tabular_digits())
-                    .text_color(rgb(if self.current {
+                    .text_color(rgb(if current {
                         palette.link
                     } else {
                         palette.text_muted
@@ -358,7 +393,14 @@ impl RenderOnce for TrackRow {
                             .when(playable, |number| {
                                 number.group_hover(row_group.clone(), |style| style.invisible())
                             })
-                            .child(self.default_position.to_string()),
+                            .map(|cell| match self.playback {
+                                RowPlayback::Playing => cell.child(components::icon(
+                                    CadenceIcon::Volume2,
+                                    15.,
+                                    palette.link,
+                                )),
+                                _ => cell.child(self.default_position.to_string()),
+                            }),
                     )
                     .when(playable, |cell| {
                         cell.child(
@@ -370,7 +412,11 @@ impl RenderOnce for TrackRow {
                                 .invisible()
                                 .group_hover(row_group.clone(), |style| style.visible())
                                 .child(components::icon(
-                                    CadenceIcon::Play,
+                                    if self.playback == RowPlayback::Playing {
+                                        CadenceIcon::Pause
+                                    } else {
+                                        CadenceIcon::Play
+                                    },
                                     13.,
                                     palette.text_primary,
                                 )),
@@ -385,14 +431,16 @@ impl RenderOnce for TrackRow {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(components::artwork(
-                        palette,
-                        &self.image_cache,
-                        self.track.artwork_url.as_deref(),
-                        40.,
-                        components::ARTWORK_RADIUS,
-                        CadenceIcon::Music,
-                    ))
+                    .when(self.artwork, |title| {
+                        title.child(components::artwork(
+                            palette,
+                            &self.image_cache,
+                            self.track.artwork_url.as_deref(),
+                            40.,
+                            components::ARTWORK_RADIUS,
+                            CadenceIcon::Music,
+                        ))
+                    })
                     .child(
                         // Cross-axis stretch (the default) hands each line a
                         // definite width, which text layout needs to ellipsize
@@ -405,7 +453,7 @@ impl RenderOnce for TrackRow {
                             .child(
                                 ellipsized_line(14.)
                                     .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(rgb(if self.current {
+                                    .text_color(rgb(if current {
                                         palette.link
                                     } else {
                                         palette.text_primary
@@ -413,9 +461,21 @@ impl RenderOnce for TrackRow {
                                     .child(self.track.title.clone()),
                             )
                             .child(
-                                ellipsized_line(13.)
-                                    .text_color(detail_color)
-                                    .child(self.track.artist.clone()),
+                                match self.on_open.clone() {
+                                    Some(open) => components::artist_credits(
+                                        Some(&self.track),
+                                        |artist| {
+                                            row_link(ElementId::from((
+                                                ElementId::from(("track-artist", index)),
+                                                SharedString::from(artist.to_string()),
+                                            )))
+                                        },
+                                        open,
+                                    )
+                                    .text_size(px(13.)),
+                                    None => ellipsized_line(13.).child(self.track.artist.clone()),
+                                }
+                                .text_color(detail_color),
                             ),
                     ),
             )
@@ -427,11 +487,22 @@ impl RenderOnce for TrackRow {
                         .flex()
                         .flex_col()
                         .overflow_hidden()
-                        .child(
-                            ellipsized_line(13.)
-                                .text_color(detail_color)
-                                .child(self.track.album.clone()),
-                        ),
+                        .items_start()
+                        .text_color(detail_color)
+                        .child({
+                            let name = ellipsized_line(13.).child(self.track.album.clone());
+                            match self.on_open.as_ref().zip(album) {
+                                Some((open, album)) => components::page_link(
+                                    row_link(("track-album-link", index).into()),
+                                    page::PageEvent::OpenAlbum(album),
+                                    open,
+                                )
+                                .max_w_full()
+                                .child(name)
+                                .into_any_element(),
+                                None => name.into_any_element(),
+                            }
+                        }),
                 )
             })
             .when(self.columns.date_added, |row| {
@@ -532,9 +603,7 @@ impl RenderOnce for TrackRow {
                         ))
                     }),
             )
-            .when_some(self.on_play.filter(|_| playable), |row, handler| {
-                row.on_click(handler)
-            })
+            .when_some(self.on_play, |row, handler| row.on_click(handler))
     }
 }
 

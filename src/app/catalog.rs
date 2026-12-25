@@ -285,11 +285,7 @@ impl ArtistPage {
         albums: Arc<[model::Album]>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let columns = if uses_compact_content_layout(self.track_list.read(cx).content_width()) {
-            3
-        } else {
-            4
-        };
+        let (columns, card_width) = release_grid(self.track_list.read(cx).content_width());
         let row_count = albums.len().div_ceil(columns);
         uniform_list(
             "artist-discography",
@@ -299,15 +295,14 @@ impl ArtistPage {
                     .map(|row| {
                         let start = row * columns;
                         let end = (start + columns).min(albums.len());
-                        let mut cards =
-                            div().h(px(256.)).w_full().flex().items_start().gap(px(12.));
-                        for index in start..end {
-                            cards = cards.child(this.album_card(&albums[index], index, cx));
-                        }
-                        for _ in end..start + columns {
-                            cards = cards.child(div().flex_1().min_w_0());
-                        }
-                        cards
+                        div()
+                            .h(px(card_width + RELEASE_CAPTION_HEIGHT + RELEASE_GAP))
+                            .flex()
+                            .items_start()
+                            .gap(px(RELEASE_GAP))
+                            .children((start..end).map(|index| {
+                                this.album_card(&albums[index], index, card_width, cx)
+                            }))
                     })
                     .collect::<Vec<_>>()
             }),
@@ -317,7 +312,13 @@ impl ArtistPage {
         .mx(px(-ALBUM_CARD_PAD))
     }
 
-    fn album_card(&self, album: &model::Album, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn album_card(
+        &self,
+        album: &model::Album,
+        index: usize,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = appearance::Appearance::palette(cx);
         let year = album
             .release_date
@@ -327,47 +328,24 @@ impl ArtistPage {
             .to_owned();
 
         components::button(palette, ("artist-album", index))
-            .flex_1()
-            .min_w_0()
-            .h(px(244.))
+            .flex_none()
+            .w(px(width))
             .p(px(ALBUM_CARD_PAD))
             .flex_col()
             .items_start()
             .justify_start()
+            .gap(px(8.))
             .rounded(px(12.))
             .hover(|style| style.bg(rgb(palette.surface_hover)))
-            .child(
-                div()
-                    .w(px(152.))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(10.))
-                    .child(components::artwork(
-                        palette,
-                        &self.image_cache,
-                        album.artwork_url.as_deref(),
-                        152.,
-                        components::LARGE_ARTWORK_RADIUS,
-                        CadenceIcon::Music,
-                    ))
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_size(px(14.))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(palette.text_primary))
-                            .child(album.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(palette.text_muted))
-                            .child(year),
-                    ),
-            )
+            .child(components::artwork(
+                palette,
+                &self.image_cache,
+                album.artwork_url.as_deref(),
+                width - 2. * ALBUM_CARD_PAD,
+                components::LARGE_ARTWORK_RADIUS,
+                CadenceIcon::Music,
+            ))
+            .child(components::card_caption(palette, album.name.clone(), year))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(album) = this.albums.get(index) {
                     cx.emit(PageEvent::OpenAlbum(model::AlbumRef {
@@ -383,7 +361,23 @@ impl ArtistPage {
 }
 
 /// The space around a release's cover, which its hover fill shows in.
-const ALBUM_CARD_PAD: f32 = 10.;
+const ALBUM_CARD_PAD: f32 = 8.;
+const RELEASE_GAP: f32 = 12.;
+/// The narrowest a release card gets before the grid drops a column.
+const RELEASE_MIN_WIDTH: f32 = 168.;
+/// A card's height beyond its width: the name and year under the cover.
+const RELEASE_CAPTION_HEIGHT: f32 = 52.;
+
+/// How many releases fit side by side on a page this wide, and how wide
+/// each card is once they share out the whole row.
+fn release_grid(content_width: f32) -> (usize, f32) {
+    let row = content_width - 2. * (components::PAGE_PADDING - ALBUM_CARD_PAD);
+    let columns = ((row + RELEASE_GAP) / (RELEASE_MIN_WIDTH + RELEASE_GAP))
+        .floor()
+        .max(1.);
+    let width = (row + RELEASE_GAP) / columns - RELEASE_GAP;
+    (columns as usize, width)
+}
 
 /// One album and its tracks.
 pub(super) struct AlbumPage {
@@ -565,7 +559,7 @@ impl Render for SearchPage {
                 .update(cx, |list, cx| list.show(list_id, playlists, cx));
             self.playlist_list.clone().into_any_element()
         } else if searching && !loaded {
-            components::loading_list(palette, "Searching…")
+            components::loading_list(palette, "Searching…", true)
         } else {
             let message = match (loaded, kind) {
                 (true, SearchKind::Tracks) => "No tracks found",
@@ -645,7 +639,7 @@ impl Render for ArtistPage {
             components::empty_state(palette, format!("Unable to load artist: {error}"))
                 .into_any_element()
         } else if !self.loaded {
-            components::loading_list(palette, "Loading artist…")
+            components::loading_list(palette, "Loading artist…", true)
         } else if section == ArtistSection::Popular && !tracks.is_empty() {
             let list_id = (ElementId::from("artist-popular"), source_id);
             self.track_list.update(cx, |list, cx| {
@@ -783,7 +777,7 @@ impl Render for AlbumPage {
         } else if loaded {
             components::empty_state(palette, "No playable tracks in this album").into_any_element()
         } else {
-            components::loading_list(palette, "Loading album…")
+            components::loading_list(palette, "Loading album…", false)
         };
         let playback_tracks = tracks;
         let shuffle_tracks = playback_tracks.clone();
@@ -847,4 +841,21 @@ pub(super) fn page_header() -> Div {
         .items_center()
         .gap(px(28.))
         .mb(px(24.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_release_grid_fills_the_row_at_every_width() {
+        for width in [420., 640., 728., 1048., 1488., 2300.] {
+            let (columns, card) = release_grid(width);
+            let used = columns as f32 * (card + RELEASE_GAP) - RELEASE_GAP;
+            let row = width - 2. * (components::PAGE_PADDING - ALBUM_CARD_PAD);
+            assert!((used - row).abs() < 0.01, "{width}: {used} of {row}");
+            assert!(card >= RELEASE_MIN_WIDTH, "{width}: cards of {card}");
+        }
+        assert!(release_grid(1488.).0 > release_grid(1048.).0);
+    }
 }

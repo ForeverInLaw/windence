@@ -211,13 +211,11 @@ impl Onboarding {
                                 .unwrap_or_else(|| "The backend stopped unexpectedly.".to_owned()),
                         ),
                 )
-                .child(
-                    components::settings_button(palette, "retry-backend", "Retry")
-                        .mt(px(24.))
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(OnboardingEvent::RetryBackend)),
-                        ),
-                ),
+                .child(div().mt(px(24.)).flex().child(
+                    components::pill(palette, "retry-backend", "Try again", true).on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(OnboardingEvent::RetryBackend)),
+                    ),
+                )),
         )
     }
 
@@ -273,7 +271,7 @@ impl Onboarding {
                 rail.child(self.spotify_login_configuration(cx)).child(
                     div()
                         .mt(px(12.))
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(rgb(palette.text_muted))
                         .child(token_storage_note()),
                 )
@@ -308,7 +306,7 @@ impl Onboarding {
             .bg(rgb(palette.surface))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(rgb(palette.text_muted))
                     .child(
                         if self.session.read(cx).client_id_source()
@@ -362,7 +360,7 @@ impl Onboarding {
                     .child(
                         div()
                             .mt(px(10.))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .line_height(relative(1.4))
                             .text_color(rgb(palette.text_muted))
                             .child("Change SPOTIFY_CLIENT_ID outside Windence."),

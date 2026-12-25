@@ -1,6 +1,6 @@
 use super::*;
 
-use gpui_kit::{ScrollStrategy, TestSupportExt as _, UniformListScrollHandle};
+use gpui_kit::{ClickEvent, ScrollStrategy, TestSupportExt as _, UniformListScrollHandle};
 use page::PageEvent;
 
 pub(super) enum PlaylistListEvent {
@@ -246,6 +246,12 @@ impl TrackList {
         cx.notify();
     }
 
+    /// Whether every row belongs to the album the page is about, which makes
+    /// a cover and an album name in each of them noise.
+    fn shows_one_album(&self) -> bool {
+        self.current_album_id.is_some()
+    }
+
     /// Suppresses the "Go to album" entry for the album the page is showing.
     pub(super) fn set_current_album_id(
         &mut self,
@@ -280,7 +286,13 @@ impl TrackList {
             return div().into_any_element();
         };
         let palette = appearance::Appearance::palette(cx);
-        let is_current_track = self.player.read(cx).is_current_track(&entry.track);
+        let player = self.player.read(cx);
+        let is_current_track = player.is_current_track(&entry.track);
+        let playback = match (is_current_track, player.playing()) {
+            (false, _) => track_row::RowPlayback::Idle,
+            (true, true) => track_row::RowPlayback::Playing,
+            (true, false) => track_row::RowPlayback::Paused,
+        };
         let liked = self.library.read(cx).is_liked(&entry.track);
         let menu_key = format!("{}:{index}", entry.track.source_id);
         let menu_open = self.menu_open.as_deref() == Some(menu_key.as_str());
@@ -296,7 +308,9 @@ impl TrackList {
             self.image_cache.clone(),
             columns,
         )
-        .current(is_current_track)
+        .playback(playback)
+        .artwork(!self.shows_one_album())
+        .on_open(cx.listener(|_, event: &PageEvent, _, cx| cx.emit(event.clone())))
         .liked(liked)
         .menu(menu_open, menu)
         .on_liked(cx.listener(move |this, _, _, cx| {
@@ -309,7 +323,15 @@ impl TrackList {
             cx.notify();
         }));
         if !self.context.id.as_deref().is_some_and(dj::row_play_hidden) {
-            row = row.on_play(cx.listener(move |this, _, _, cx| this.play_from(index, cx)));
+            row = row.on_play(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if !is_current_track {
+                    this.play_from(index, cx);
+                } else if event.click_count() == 1 {
+                    // The second half of a double click lands on the track
+                    // the first half started, and must not pause it.
+                    this.player.update(cx, |player, cx| player.toggle(cx));
+                }
+            }));
         }
         if let Some(added_at) = entry.added_at {
             row = row.added_label(track_row::format_added_at(chrono::Utc::now(), added_at));
@@ -485,6 +507,7 @@ impl Render for TrackList {
         // A context without dates never shows the column, however wide the
         // window: albums and search results have nothing to put in it.
         columns.date_added &= self.context.id.is_some();
+        columns.album &= !self.shows_one_album();
         let sortable = self.context.id.is_some();
         // A list whose context does not sort renders inert labels even if a
         // stale sort survived in memory; the two never combine.

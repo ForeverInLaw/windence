@@ -42,6 +42,7 @@ use spotify_gpui_client::{
 use library_pages::LibrarySection;
 use workspace::Workspace;
 
+mod glide;
 mod http;
 mod icons;
 mod image_cache;

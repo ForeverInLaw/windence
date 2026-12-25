@@ -39,21 +39,6 @@ fn playing_album(track: Option<&model::Track>) -> Option<model::AlbumRef> {
         .filter(|album| album.source_id.is_some())
 }
 
-/// Who the bar credits, one entry per artist. A track stored with only its
-/// joined artist names credits that whole line as a single plain entry.
-fn artist_credits(track: Option<&model::Track>) -> Vec<model::ArtistRef> {
-    let plain = |name: &str| model::ArtistRef {
-        name: name.to_owned(),
-        source_id: None,
-        spotify_uri: None,
-    };
-    match track {
-        Some(track) if !track.artists.is_empty() => track.artists.clone(),
-        Some(track) => vec![plain(&track.artist)],
-        None => vec![plain("")],
-    }
-}
-
 impl PlayerBar {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
@@ -310,43 +295,14 @@ impl PlayerBar {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut credits: Vec<gpui_kit::AnyElement> = Vec::new();
-        for (index, artist) in artist_credits(track).into_iter().enumerate() {
-            if index > 0 {
-                credits.push(div().flex_none().child(", ").into_any_element());
-            }
-            credits.push(Self::artist_link(palette, index, artist, window, cx));
-        }
-        div()
-            .flex()
-            .min_w_0()
-            .text_size(px(12.))
-            .text_color(rgb(palette.text_muted))
-            .children(credits)
-    }
-
-    fn artist_link(
-        palette: CadencePalette,
-        index: usize,
-        artist: model::ArtistRef,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
-        let name = div()
-            .min_w_0()
-            .truncate()
-            .child(SharedString::from(artist.name.clone()));
-        if artist.source_id.is_none() {
-            return name.into_any_element();
-        }
-        components::link(palette, ("player-artist", index), window)
-            .min_w_0()
-            .on_click(Self::navigate_on_click(
-                page::PageEvent::OpenArtist(artist),
-                cx,
-            ))
-            .child(name)
-            .into_any_element()
+        let open = Rc::new(cx.listener(|_, event: &page::PageEvent, _, cx| cx.emit(event.clone())));
+        components::artist_credits(
+            track,
+            |index| components::link(palette, ("player-artist", index), window),
+            open,
+        )
+        .text_size(px(12.))
+        .text_color(rgb(palette.text_muted))
     }
 
     fn bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

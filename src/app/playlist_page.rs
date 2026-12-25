@@ -644,7 +644,7 @@ impl Render for PlaylistPage {
         } else if loaded {
             components::empty_state(palette, "No tracks in this playlist").into_any_element()
         } else {
-            components::loading_list(palette, "Loading playlist…")
+            components::loading_list(palette, "Loading playlist…", true)
         };
         components::page("playlist-page")
             .pt(px(8.))

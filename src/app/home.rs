@@ -3,7 +3,7 @@ use super::*;
 use super::icons::CadenceIcon;
 use std::collections::HashMap;
 
-use gpui_kit::ScrollHandle;
+use glide::GlidingScroll;
 use page::PageEvent;
 
 /// How long a loaded feed counts as current. Spotify rebuilds the page by
@@ -33,7 +33,7 @@ pub(super) struct HomePage {
     request: Option<gpui_kit::Task<()>>,
     /// One per shelf, in feed order: the row's scroll position, which the
     /// shelf's arrows page through.
-    shelf_scrolls: Vec<ScrollHandle>,
+    shelf_scrolls: Vec<GlidingScroll>,
     /// Shelves whose next page is on its way, by index in the feed.
     shelf_requests: HashMap<usize, gpui_kit::Task<()>>,
 }
@@ -87,8 +87,11 @@ impl HomePage {
                         // their left edge, and a page still loading for the
                         // old shelves is dropped rather than appended to the
                         // wrong one.
-                        page.shelf_scrolls =
-                            feed.shelves.iter().map(|_| ScrollHandle::new()).collect();
+                        page.shelf_scrolls = feed
+                            .shelves
+                            .iter()
+                            .map(|_| GlidingScroll::default())
+                            .collect();
                         page.shelf_requests.clear();
                         page.feed = Some(feed);
                         page.loaded_at = Some(SystemTime::now());
@@ -161,8 +164,8 @@ impl HomePage {
         let mut list = uniform_list(
             "home-shelves",
             count,
-            cx.processor(move |this, range: Range<usize>, _, cx| {
-                range.map(|index| this.shelf(index, cx)).collect()
+            cx.processor(move |this, range: Range<usize>, window, cx| {
+                range.map(|index| this.shelf(index, window, cx)).collect()
             }),
         );
         // A sideways wheel (shift held, a trackpad) moves a shelf's row,
@@ -182,16 +185,24 @@ impl HomePage {
     /// One shelf: its title with paging arrows, then its cards in a row that
     /// scrolls sideways. The wheel keeps scrolling the page; the arrows and
     /// a sideways gesture move the row.
-    fn shelf(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn shelf(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = appearance::Appearance::palette(cx);
-        let Some(shelf) = self.feed.as_ref().and_then(|feed| feed.shelves.get(index)) else {
+        if self
+            .shelf_scrolls
+            .get_mut(index)
+            .is_some_and(|scroll| scroll.advance(cx))
+        {
+            let page = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                page.update(cx, |_, cx| cx.notify()).ok();
+            });
+        }
+        let (Some(shelf), Some(scroll)) = (
+            self.feed.as_ref().and_then(|feed| feed.shelves.get(index)),
+            self.shelf_scrolls.get(index),
+        ) else {
             return div().into_any_element();
         };
-        let scroll = self
-            .shelf_scrolls
-            .get(index)
-            .cloned()
-            .unwrap_or_else(ScrollHandle::new);
         let has_more = shelf.uri.is_some() && shelf.next_offset.is_some();
         let loading_more = self.shelf_requests.contains_key(&index);
         // Render the arrows only when the row can actually scroll: their
@@ -199,15 +210,18 @@ impl HomePage {
         // go. Scroll state comes from the previous frame, so a row that
         // just gained or lost its overflow updates its arrows one frame
         // later; the header reads the same handle the row tracks below.
-        let can_page = scroll.max_offset().x > px(0.);
+        let overflows = scroll.overflows();
         let arrow = |id: &'static str, icon: CadenceIcon, direction: f32, label: &'static str| {
-            let scroll = scroll.clone();
-            components::icon_button(palette, (id, index), icon, label).on_click(cx.listener(
-                move |_, _, _, cx| {
-                    page_shelf(&scroll, direction);
+            let can_page = scroll.can_page(direction);
+            components::icon_button(palette, (id, index), icon, label)
+                .disabled(!can_page)
+                .when(!can_page, |button| button.opacity(0.3).cursor_default())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(scroll) = this.shelf_scrolls.get_mut(index) {
+                        scroll.page(direction, cx);
+                    }
                     cx.notify();
-                },
-            ))
+                }))
         };
         let header = div()
             .h(px(40.))
@@ -233,7 +247,7 @@ impl HomePage {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .when(can_page, |arrows| {
+                    .when(overflows, |arrows| {
                         arrows
                             .child(arrow(
                                 "home-shelf-back",
@@ -253,7 +267,7 @@ impl HomePage {
             .id(("home-shelf-row", index))
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
-            .track_scroll(&scroll)
+            .track_scroll(scroll.handle())
             .flex()
             .items_start()
             .gap(px(CARD_GAP))
@@ -337,25 +351,11 @@ impl HomePage {
                     radius,
                     fallback,
                 ))
-                .child(
-                    div()
-                        .w_full()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(14.))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .text_color(rgb(palette.text_primary))
-                                .child(card.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(rgb(palette.text_muted))
-                                .child(subtitle),
-                        ),
-                )
+                .child(components::card_caption(
+                    palette,
+                    card.name.clone(),
+                    subtitle,
+                ))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(open.clone())))
                 .into_any_element(),
         )
@@ -464,15 +464,6 @@ fn loading_shelves(palette: CadencePalette) -> AnyElement {
             "home-loading-pulse",
         ))
         .into_any_element()
-}
-
-/// Moves a shelf's row one viewport along `direction` (-1 back, 1 forward),
-/// stopping at either end.
-fn page_shelf(scroll: &ScrollHandle, direction: f32) {
-    let width = scroll.bounds().size.width;
-    let furthest = -scroll.max_offset().x;
-    let target = (scroll.offset().x - width * direction).clamp(furthest, px(0.));
-    scroll.set_offset(point(target, px(0.)));
 }
 
 impl Render for HomePage {

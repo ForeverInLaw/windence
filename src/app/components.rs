@@ -415,6 +415,57 @@ pub(super) fn link(
         .focus_visible(|style| style.underline().text_color(rgb(palette.text_primary)))
 }
 
+/// Opens the page behind a credited name.
+pub(super) type OpenPage = Rc<dyn Fn(&page::PageEvent, &mut Window, &mut App)>;
+
+/// Makes `link` open `target`, without also clicking the row it may sit in.
+pub(super) fn page_link(link: Button, target: page::PageEvent, open: &OpenPage) -> Button {
+    let open = open.clone();
+    link.on_click(move |_, window, cx| {
+        cx.stop_propagation();
+        open(&target, window, cx);
+    })
+}
+
+/// Who a track credits on one line, each artist Spotify has a page for a
+/// link built by `link`. A track stored with only its joined artist names
+/// credits that whole line as plain text.
+pub(super) fn artist_credits(
+    track: Option<&model::Track>,
+    link: impl Fn(usize) -> Button,
+    open: OpenPage,
+) -> Div {
+    let name = |name: &str| {
+        div()
+            .min_w_0()
+            .truncate()
+            .child(SharedString::from(name.to_owned()))
+    };
+    let line = div().flex().min_w_0();
+    let Some(track) = track else {
+        return line.child(name(""));
+    };
+    if track.artists.is_empty() {
+        return line.child(name(&track.artist));
+    }
+    track
+        .artists
+        .iter()
+        .enumerate()
+        .fold(line, |line, (index, artist)| {
+            line.when(index > 0, |line| line.child(div().flex_none().child(", ")))
+                .child(if artist.source_id.is_some() {
+                    let target = page::PageEvent::OpenArtist(artist.clone());
+                    page_link(link(index), target, &open)
+                        .min_w_0()
+                        .child(name(&artist.name))
+                        .into_any_element()
+                } else {
+                    name(&artist.name).into_any_element()
+                })
+        })
+}
+
 /// An icon-only button. The caller names the action in human words: an
 /// icon alone says nothing to a screen reader, so a call without a label
 /// does not compile.
@@ -611,7 +662,10 @@ pub(super) fn settings_button(
 pub(super) fn privacy_policy_button(palette: CadencePalette) -> Button {
     button(palette, "privacy-policy")
         .h(tokens::CONTROL_SIZE)
+        // Only text until hovered, so the text and not the padding sits on
+        // the column's edge.
         .px(px(12.))
+        .ml(px(-12.))
         .rounded(tokens::CONTROL_RADIUS)
         .text_size(tokens::BODY_TEXT)
         .text_color(rgb(palette.text_muted))
@@ -677,8 +731,13 @@ pub(super) fn placeholder(palette: CadencePalette, width: f32, height: f32, radi
 }
 
 /// Stands in for a list of tracks or playlists while it loads, in the shape
-/// the rows will take. `label` says what is loading to a screen reader.
-pub(super) fn loading_list(palette: CadencePalette, label: impl Into<SharedString>) -> AnyElement {
+/// the rows will take, with or without their covers. `label` says what is
+/// loading to a screen reader.
+pub(super) fn loading_list(
+    palette: CadencePalette,
+    label: impl Into<SharedString>,
+    covers: bool,
+) -> AnyElement {
     /// Uneven name lengths, so the shapes read as a list and not a grid.
     const NAMES: [f32; 8] = [168., 124., 196., 148., 212., 116., 180., 140.];
     div()
@@ -694,7 +753,9 @@ pub(super) fn loading_list(palette: CadencePalette, label: impl Into<SharedStrin
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(placeholder(palette, 40., 40., ARTWORK_RADIUS))
+                    .when(covers, |row| {
+                        row.child(placeholder(palette, 40., 40., ARTWORK_RADIUS))
+                    })
                     .child(
                         div()
                             .flex()
@@ -776,6 +837,31 @@ pub(super) fn initials(name: &str) -> String {
         .take(2)
         .collect::<String>()
         .to_uppercase()
+}
+
+/// The name and the quieter line under a card's cover.
+pub(super) fn card_caption(
+    palette: CadencePalette,
+    name: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+) -> Div {
+    div()
+        .w_full()
+        .child(
+            div()
+                .truncate()
+                .text_size(px(14.))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(rgb(palette.text_primary))
+                .child(name.into()),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(rgb(palette.text_muted))
+                .child(detail.into()),
+        )
 }
 
 /// The large title a page opens with.

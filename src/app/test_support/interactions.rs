@@ -4,6 +4,8 @@ mod library_search;
 mod liked_search;
 #[path = "playlist_search.rs"]
 mod playlist_search;
+#[path = "rows.rs"]
+mod rows;
 
 use super::test_support::{BackendProbe, initialize, settle, track, workspace_collapsed};
 use crate::app::{
