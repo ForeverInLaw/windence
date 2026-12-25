@@ -138,6 +138,13 @@ impl HeadingSearch {
         window.focus(&self.input.read(cx).focus_handle(cx), cx);
     }
 
+    /// Empties the field. The page drops its own filter alongside, because
+    /// a value set from code reports no change.
+    pub(super) fn clear(&self, window: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
     /// Lays the search out for a page whose content is `content_width` wide.
     pub(super) fn slots(
         &self,

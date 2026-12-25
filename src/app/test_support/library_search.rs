@@ -87,6 +87,31 @@ fn library_search_narrows_the_playlist_list_and_clears_back() {
 }
 
 #[test]
+fn changing_accounts_clears_the_library_search() {
+    let mut fixture = Fixture::new(false);
+    fixture.open_playlists();
+    fixture.press(SECONDARY_F);
+    fixture.update(|window, cx| window.input("moe", cx));
+    assert_eq!(fixture.playlist_rows(), 1);
+
+    let workspace = fixture.workspace.clone().expect("workspace fixture");
+    fixture.update(|window, cx| {
+        workspace
+            .upgrade()
+            .expect("live workspace")
+            .update(cx, |workspace, cx| workspace.clear_account_data(window, cx));
+    });
+    fixture.open_playlists();
+    fixture.update(|window, _| {
+        assert_eq!(
+            window.find("playlist-library-search-input").value(),
+            Some("")
+        );
+    });
+    assert_eq!(fixture.playlist_rows(), 3);
+}
+
+#[test]
 fn a_folder_a_search_holds_open_cannot_be_toggled() {
     use spotify_gpui_client::library_index::{EntryKind, IndexEntry, LibraryIndex};
     let mut fixture = Fixture::new(false);

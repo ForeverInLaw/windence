@@ -193,6 +193,8 @@ impl Workspace {
         self.home.update(cx, |page, cx| page.clear(cx));
         self.liked_songs
             .update(cx, |page, cx| page.clear_search(window, cx));
+        self.playlists
+            .update(cx, |page, cx| page.clear_search(window, cx));
         self.search.update(cx, |page, cx| page.clear(cx));
         self.playlist.update(cx, |page, cx| page.clear(window, cx));
         self.artist.update(cx, |page, cx| page.clear(cx));

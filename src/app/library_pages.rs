@@ -166,9 +166,7 @@ impl LibraryTracksPage {
     /// Forgets the search, for when the account behind the page is changing.
     pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(search) = &self.search {
-            search
-                .input()
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            search.clear(window, cx);
             self.tracks.update(cx, |list, cx| list.set_filter("", cx));
         }
     }
@@ -298,6 +296,13 @@ impl PlaylistsPage {
 
     pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.focus(window, cx);
+    }
+
+    /// Forgets the search, for when the account behind the page is changing.
+    pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.clear(window, cx);
+        self.library
+            .update(cx, |library, cx| library.set_playlist_filter("", cx));
     }
 
     /// Takes down the sort menu, for a route change no click drove.
