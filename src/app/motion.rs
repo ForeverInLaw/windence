@@ -24,7 +24,7 @@ use gpui_kit::{AnimationElement, ease_in_out, ease_out_quint};
 /// - the queue drawer: its `right` offset, in from the window's right edge,
 ///   and opacity, on `FAST`;
 /// - loading placeholders: opacity, on the repeating `PULSE`;
-/// - the sidebar rail: its own width and row fills, on its distance-scaled
+/// - the sidebar rail: its own width, row fills and section headings, on its distance-scaled
 ///   variant of this scale (`SIDEBAR_OPEN_MILLIS` / `SIDEBAR_FLOOR_MILLIS`);
 /// - hover reveals (heart, row actions): a visibility flip, which is not an
 ///   animation at this pin — see `track_row.rs` for why opacity cannot take

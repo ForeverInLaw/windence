@@ -1,6 +1,9 @@
 use super::*;
 
 use super::icons::CadenceIcon;
+use gpui_kit::base::{Button, ElementExt as _, Placement, TooltipOverlay, TooltipRequest};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{MouseButton, SharedString, TestSupportExt as _};
 
 /// Empty space above the brand row; also the height of the drag strips that
 /// surround the Windows traffic lights floating inside it.
@@ -9,6 +12,17 @@ const SIDEBAR_TOP_PADDING: f32 = 52.;
 /// A pinned playlist's cover. With the gap beside it, names start where the
 /// navigation labels above them do.
 const PINNED_ART_SIZE: f32 = 24.;
+
+/// The space between a pinned row's cover and its name.
+const PINNED_LABEL_GAP: f32 = 8.;
+
+/// How tall a section's heading is with its name showing, counting the space
+/// that sets the section apart from the rows above it.
+const LIBRARY_HEADING_HEIGHT: f32 = 37.;
+const PINNED_HEADING_HEIGHT: f32 = 51.;
+/// How tall any heading is on the collapsed rail, where a line stands in for
+/// the name.
+const COLLAPSED_HEADING_HEIGHT: f32 = 17.;
 
 /// Navigation the sidebar asks the workspace to perform.
 pub(super) enum SidebarEvent {
@@ -45,15 +59,111 @@ pub(super) struct Sidebar {
     visual_width: Rc<Cell<f32>>,
     transition_from: f32,
     transition_duration: Duration,
+    /// Names the collapsed rail's icons and covers beside the rail, where
+    /// they do not cover the next one down.
+    hints: Entity<TooltipOverlay>,
+    /// The row the hint is for. Moving between rows reports the new one
+    /// before the old one is left, which must not take the new hint down.
+    hinted: Option<ElementId>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
-/// A row's name, cut with an ellipsis rather than painted through the rail's
-/// edge. The row itself has to allow it: a flex child will not shrink below
-/// its text without `min_w_0`.
-fn row_label(text: impl Into<SharedString>) -> Div {
-    div().min_w_0().flex_1().truncate().child(text.into())
+/// The rail folding or unfolding. Everything inside it moves on this one
+/// clock, so rows, names and headings arrive together with the edge.
+#[derive(Clone, Copy)]
+struct Fold {
+    /// How unfolded the rail was when it set off, and will be when it stops:
+    /// 0 collapsed, 1 expanded.
+    from: f32,
+    to: f32,
+    duration: Duration,
+    /// Tells this move's animations from the last one's.
+    generation: u64,
+    /// An expanded row's width.
+    row_width: f32,
+}
+
+impl Fold {
+    fn collapsed(self) -> bool {
+        self.to == 0.
+    }
+
+    fn animate<E: IntoElement + 'static>(
+        self,
+        element: E,
+        id: impl Into<ElementId>,
+        frame: impl Fn(E, f32) -> E + 'static,
+    ) -> impl IntoElement {
+        element.with_animation(
+            (id.into(), SharedString::from(self.generation.to_string())),
+            Animation::new(self.duration).with_easing(smooth_out()),
+            move |element, delta| frame(element, self.from + (self.to - self.from) * delta),
+        )
+    }
+
+    /// Fades out what only the expanded rail has room for.
+    fn fade(self, element: Div, id: impl Into<ElementId>) -> impl IntoElement {
+        self.animate(element, id, |element, progress| element.opacity(progress))
+    }
+
+    /// Shapes the pill that carries a row's hover and selection: around the
+    /// `lead` wide glyph on the collapsed rail, across the row otherwise.
+    fn fill(self, fill: Div, id: impl Into<ElementId>, pad: f32, lead: f32) -> impl IntoElement {
+        self.animate(
+            fill.flex_none()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .rounded(px(8.)),
+            id,
+            move |fill, progress| {
+                let (width, left, pad) = sidebar_fill_geometry(pad, lead, self.row_width, progress);
+                fill.w(px(width)).ml(px(left)).pl(px(pad))
+            },
+        )
+    }
+
+    /// A section's heading: its name, or a short line on the collapsed rail.
+    fn heading(
+        self,
+        palette: CadencePalette,
+        label: &'static str,
+        height: f32,
+    ) -> impl IntoElement {
+        let line = div()
+            .absolute()
+            .top(px(COLLAPSED_HEADING_HEIGHT / 2.))
+            .left(px(SIDEBAR_FILL_INSET))
+            .w(px(SIDEBAR_FILL_COLLAPSED))
+            .h(px(1.))
+            .bg(rgb(palette.border));
+        let name = components::section_label(palette, label)
+            .absolute()
+            .left(px(NAV_ROW_PAD))
+            .bottom(px(4.));
+        // One leaves before the other arrives: they meet in the same place.
+        let line = self.animate(line, (label, 0usize), |line, progress| {
+            line.opacity((1. - 2. * progress).max(0.))
+        });
+        let name = self.animate(name, (label, 1usize), |name, progress| {
+            name.opacity((2. * progress - 1.).max(0.))
+        });
+        self.animate(
+            div()
+                .relative()
+                .flex_none()
+                .overflow_hidden()
+                .child(line)
+                .child(name),
+            (label, 2usize),
+            move |heading, progress| {
+                heading.h(px(
+                    COLLAPSED_HEADING_HEIGHT + (height - COLLAPSED_HEADING_HEIGHT) * progress
+                ))
+            },
+        )
+    }
 }
 
 impl Sidebar {
@@ -76,6 +186,16 @@ impl Sidebar {
             visual_width: Rc::new(Cell::new(width)),
             transition_from: width,
             transition_duration: Duration::from_millis(1),
+            hints: cx.new(|_| {
+                TooltipOverlay::new().render_with(|hint, _, _, _| {
+                    div()
+                        .id("rail-hint")
+                        .test_support()
+                        .child(hint)
+                        .into_any_element()
+                })
+            }),
+            hinted: None,
         }
     }
 
@@ -128,6 +248,7 @@ impl Sidebar {
         self.transition_duration =
             sidebar_transition_duration(current_width, target_width, expanded_width);
         self.collapsed = collapsed;
+        self.hints.update(cx, |hints, cx| hints.hide(cx));
         self.transition_generation = self.transition_generation.wrapping_add(1);
         if let Some(Err(error)) = services::AppServices::set_sidebar_collapsed(collapsed, cx) {
             cx.emit(SidebarEvent::Failed(format!(
@@ -135,6 +256,53 @@ impl Sidebar {
             )));
         }
         cx.notify();
+    }
+
+    /// The clickable part of a rail row. On the collapsed rail it is only as
+    /// wide as the rail, and says its name when pointed at.
+    fn rail_button(
+        &self,
+        palette: CadencePalette,
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        fold: Fold,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let (id, name) = (id.into(), name.into());
+        let button = components::button(palette, id.clone())
+            .flex_none()
+            .justify_start()
+            .aria_label(name.clone());
+        if !fold.collapsed() {
+            return button.w_full();
+        }
+        let bounds = Rc::new(Cell::new(gpui_kit::Bounds::default()));
+        button
+            .w(px(COLLAPSED_SIDEBAR_WIDTH - 2. * SIDEBAR_CONTENT_PAD))
+            .on_prepaint({
+                let bounds = bounds.clone();
+                move |at, _, _| bounds.set(at)
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                if *hovered {
+                    this.hinted = Some(id.clone());
+                    let name = name.clone();
+                    let request = TooltipRequest::new(bounds.get(), move |window, cx| {
+                        Tooltip::new(name.clone()).build(window, cx)
+                    })
+                    .with_placement(Placement::Right);
+                    this.hints
+                        .update(cx, |hints, cx| hints.request_show(request, window, cx));
+                } else if this.hinted.as_ref() == Some(&id) {
+                    this.hinted = None;
+                    this.hints
+                        .update(cx, |hints, cx| hints.request_hide(window, cx));
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.hints.update(cx, |hints, cx| hints.hide(cx))),
+            )
     }
 
     /// One row of the pinned section: a playlist that opens its page, or a
@@ -146,21 +314,47 @@ impl Sidebar {
         row: library_index::LibraryRow,
         palette: CadencePalette,
         origin: Route,
+        fold: Fold,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let button = components::button(palette, ("pinned-item", index))
+        let pad = NAV_ROW_PAD + row.depth() as f32 * 12.;
+        let button = self
+            .rail_button(
+                palette,
+                ("pinned-item", index),
+                row.label().to_owned(),
+                fold,
+                cx,
+            )
             .h(px(36.))
-            .w_full()
-            .min_w_0()
-            .justify_start()
             .rounded(px(8.))
-            .pl(px(NAV_ROW_PAD + row.depth() as f32 * 12.))
-            .pr(px(NAV_ROW_PAD))
-            .gap(px(8.))
-            .overflow_hidden()
             .text_size(px(14.))
-            .text_color(rgb(palette.text))
-            .hover(|style| style.bg(rgb(palette.surface_hover)));
+            .text_color(rgb(palette.text));
+        // The name keeps its width while the rail moves, so it slides under
+        // the edge instead of being cut anew in every frame.
+        let name = div()
+            .flex_none()
+            .w(px((fold.row_width
+                - pad
+                - PINNED_ART_SIZE
+                - PINNED_LABEL_GAP
+                - NAV_ROW_PAD)
+                .max(0.)))
+            .truncate()
+            .child(row.label().to_owned());
+        let fill = |lead: AnyElement| {
+            fold.fill(
+                div()
+                    .h_full()
+                    .gap(px(PINNED_LABEL_GAP))
+                    .hover(|style| style.bg(rgb(palette.surface_hover)))
+                    .child(lead)
+                    .child(fold.fade(name, ("pinned-name", index))),
+                ("pinned-fill", index),
+                pad,
+                PINNED_ART_SIZE,
+            )
+        };
         // Pin order is hand-made, so every row in this section can be
         // picked up and dropped on another to take its place.
         let uri = row.uri();
@@ -180,15 +374,14 @@ impl Sidebar {
         );
         match row {
             library_index::LibraryRow::Playlist { playlist, .. } => button
-                .child(components::artwork(
+                .child(fill(components::artwork(
                     palette,
                     &self.image_cache,
                     playlist.artwork_url.as_deref(),
                     PINNED_ART_SIZE,
                     components::ARTWORK_RADIUS,
                     CadenceIcon::ListMusic,
-                ))
-                .child(row_label(playlist.name.clone()))
+                )))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(SidebarEvent::OpenPlaylist {
                         playlist: playlist.clone(),
@@ -196,13 +389,8 @@ impl Sidebar {
                     });
                 }))
                 .into_any_element(),
-            library_index::LibraryRow::Folder {
-                uri,
-                name,
-                expanded,
-                ..
-            } => button
-                .child(
+            library_index::LibraryRow::Folder { uri, expanded, .. } => button
+                .child(fill(
                     div()
                         .w(px(PINNED_ART_SIZE))
                         .flex_none()
@@ -216,9 +404,9 @@ impl Sidebar {
                             },
                             16.,
                             palette.text_muted,
-                        )),
-                )
-                .child(row_label(name))
+                        ))
+                        .into_any_element(),
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let uri = uri.clone();
                     this.library
@@ -241,16 +429,18 @@ impl Sidebar {
             expanded_width
         };
         let start_width = self.transition_from;
-        let animation_id = self.transition_generation as usize;
         let animation_duration = self.transition_duration;
         let visual_width = self.visual_width.clone();
-        let width_range = expanded_width - COLLAPSED_SIDEBAR_WIDTH;
-        let start_progress = ((start_width - COLLAPSED_SIDEBAR_WIDTH) / width_range).clamp(0., 1.);
-        let row_width = expanded_width - 2. * SIDEBAR_CONTENT_PAD;
-        let target_progress = if collapsed { 0. } else { 1. };
-        let row_animation = Animation::new(animation_duration).with_easing(smooth_out());
+        let fold = Fold {
+            from: ((start_width - COLLAPSED_SIDEBAR_WIDTH)
+                / (expanded_width - COLLAPSED_SIDEBAR_WIDTH))
+                .clamp(0., 1.),
+            to: if collapsed { 0. } else { 1. },
+            duration: animation_duration,
+            generation: self.transition_generation,
+            row_width: expanded_width - 2. * SIDEBAR_CONTENT_PAD,
+        };
         let nav_item = |id: &'static str,
-                        fill_id: &'static str,
                         label: &'static str,
                         icon: CadenceIcon,
                         selected_icon: CadenceIcon,
@@ -265,17 +455,10 @@ impl Sidebar {
                 // only its own row lights up when it is the one open.
                 NavTarget::DjX => self.dj_open && route == Route::Playlist,
             };
-            // The pill carries selection and hover, sized to what it visually
-            // covers: the icon when collapsed, the whole row when expanded.
-            let fill =
+            let fill = fold.fill(
                 div()
-                    .h(px(42.))
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
+                    .h_full()
                     .gap(px(12.))
-                    .pr(px(NAV_ROW_PAD))
                     .when(selected, |fill| fill.bg(rgb(palette.selected)))
                     .when(!selected, |fill| {
                         fill.hover(|style| style.bg(rgb(palette.surface_hover)))
@@ -291,34 +474,13 @@ impl Sidebar {
                             },
                         ),
                     ))
-                    .child(div().whitespace_nowrap().child(label).with_animation(
-                        (id, animation_id),
-                        row_animation.clone(),
-                        move |label, delta| {
-                            label.opacity(
-                                start_progress + (target_progress - start_progress) * delta,
-                            )
-                        },
-                    ))
-                    .with_animation(
-                        (fill_id, animation_id),
-                        row_animation.clone(),
-                        move |fill, delta| {
-                            let progress =
-                                start_progress + (target_progress - start_progress) * delta;
-                            let (width, left, pad) = sidebar_fill_geometry(
-                                NAV_ROW_PAD,
-                                NAV_GLYPH_WIDTH,
-                                row_width,
-                                progress,
-                            );
-                            fill.w(px(width)).ml(px(left)).pl(px(pad))
-                        },
-                    );
-            components::button(palette, id)
-                .w_full()
+                    .child(fold.fade(div().whitespace_nowrap().child(label), (id, 0usize))),
+                (id, 1usize),
+                NAV_ROW_PAD,
+                NAV_GLYPH_WIDTH,
+            );
+            self.rail_button(palette, id, label, fold, cx)
                 .h(px(42.))
-                .justify_start()
                 .text_color(rgb(if selected {
                     palette.text_primary
                 } else {
@@ -335,79 +497,80 @@ impl Sidebar {
                     }),
                 }))
         };
-        let mut pinned_section = div().flex().flex_col().gap(px(2.)).child(
-            div()
-                .px(px(NAV_ROW_PAD))
-                .pb(px(4.))
-                .child(components::section_label(palette, "Pinned")),
-        );
         let pinned_rows = self.library.read(cx).pinned_rows().clone();
-        for (index, row) in pinned_rows.iter().cloned().enumerate() {
-            pinned_section =
-                pinned_section.child(self.pinned_row(index, row, palette, pinned_origin, cx));
-        }
-        let show_pinned = !pinned_rows.is_empty();
-        let brand_fill = div()
-            .h(px(48.))
-            .rounded(px(12.))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(px(16.5))
-            .pr(px(BRAND_ROW_PAD))
-            .hover(|style| style.bg(rgb(palette.surface_hover)))
-            .child(
-                img(self.brand_mark.clone())
-                    .size(px(BRAND_LOGO_SIZE))
-                    .flex_none(),
-            )
-            .child(div().whitespace_nowrap().child("Windence").with_animation(
-                ("sidebar-brand-label", animation_id),
-                row_animation.clone(),
-                move |label, delta| {
-                    label.opacity(start_progress + (target_progress - start_progress) * delta)
-                },
-            ))
-            .child(div().flex_1())
+        let pinned: Vec<_> = pinned_rows
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, row)| self.pinned_row(index, row, palette, pinned_origin, fold, cx))
+            .collect();
+        // On the collapsed rail the mark turns into the arrow that opens it.
+        let mark = div()
+            .relative()
+            .flex_none()
+            .size(px(BRAND_LOGO_SIZE))
             .child(
                 div()
-                    .w(px(17.))
-                    .h(px(48.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(components::icon(
+                    .when(collapsed, |mark| {
+                        mark.group_hover("sidebar-toggle", |style| style.invisible())
+                    })
+                    .child(img(self.brand_mark.clone()).size(px(BRAND_LOGO_SIZE))),
+            )
+            .when(collapsed, |mark| {
+                mark.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .invisible()
+                        .group_hover("sidebar-toggle", |style| style.visible())
+                        .child(components::icon(
+                            CadenceIcon::ChevronRight,
+                            17.,
+                            palette.text_primary,
+                        )),
+                )
+            });
+        let brand_fill = fold.fill(
+            div()
+                .h_full()
+                .gap(px(16.5))
+                .pr(px(BRAND_ROW_PAD))
+                .hover(|style| style.bg(rgb(palette.surface_hover)))
+                .child(mark)
+                .child(fold.fade(
+                    div().whitespace_nowrap().child("Windence"),
+                    "sidebar-brand-label",
+                ))
+                .child(div().flex_1())
+                .child(fold.fade(
+                    div().flex_none().child(components::icon(
                         CadenceIcon::ChevronLeft,
                         17.,
                         palette.text_primary,
-                    ))
-                    .with_animation(
-                        ("sidebar-chevron", animation_id),
-                        row_animation.clone(),
-                        move |button, delta| {
-                            button.opacity(
-                                start_progress + (target_progress - start_progress) * delta,
-                            )
-                        },
-                    ),
-            )
-            .with_animation(
-                ("sidebar-brand-fill", animation_id),
-                row_animation.clone(),
-                move |fill, delta| {
-                    let progress = start_progress + (target_progress - start_progress) * delta;
-                    let (width, left, pad) =
-                        sidebar_fill_geometry(BRAND_ROW_PAD, BRAND_LOGO_SIZE, row_width, progress);
-                    fill.w(px(width)).ml(px(left)).pl(px(pad))
+                    )),
+                    "sidebar-chevron",
+                )),
+            "sidebar-brand-fill",
+            BRAND_ROW_PAD,
+            BRAND_LOGO_SIZE,
+        );
+        let brand = self
+            .rail_button(
+                palette,
+                "sidebar-toggle",
+                if collapsed {
+                    "Expand sidebar"
+                } else {
+                    "Collapse sidebar"
                 },
-            );
-        let brand = components::button(palette, "sidebar-toggle")
+                fold,
+                cx,
+            )
+            .group("sidebar-toggle")
             .h(px(48.))
-            .w_full()
-            .flex_none()
-            .justify_start()
-            .items_center()
             .text_color(rgb(palette.text_primary))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .child(brand_fill)
@@ -478,34 +641,15 @@ impl Sidebar {
                                     // item, so it sits above the label.
                                     .child(nav_item(
                                         "nav-home",
-                                        "nav-home-fill",
                                         "Home",
                                         CadenceIcon::House,
                                         CadenceIcon::House,
                                         NavTarget::Route(Route::Home),
                                         cx,
                                     ))
-                                    .child(
-                                        div()
-                                            .px(px(12.))
-                                            .pt(px(12.))
-                                            .pb(px(4.))
-                                            .child(components::section_label(palette, "Library"))
-                                            .with_animation(
-                                                ("sidebar-library-label", animation_id),
-                                                row_animation.clone(),
-                                                move |label, delta| {
-                                                    label.opacity(
-                                                        start_progress
-                                                            + (target_progress - start_progress)
-                                                                * delta,
-                                                    )
-                                                },
-                                            ),
-                                    )
+                                    .child(fold.heading(palette, "Library", LIBRARY_HEADING_HEIGHT))
                                     .child(nav_item(
                                         "nav-library",
-                                        "nav-library-fill",
                                         "Liked Songs",
                                         CadenceIcon::Heart,
                                         CadenceIcon::HeartFill,
@@ -514,7 +658,6 @@ impl Sidebar {
                                     ))
                                     .child(nav_item(
                                         "nav-playlist",
-                                        "nav-playlist-fill",
                                         "Playlists",
                                         CadenceIcon::ListMusic,
                                         CadenceIcon::ListMusic,
@@ -523,7 +666,6 @@ impl Sidebar {
                                     ))
                                     .child(nav_item(
                                         "nav-recent",
-                                        "nav-recent-fill",
                                         "Recently played",
                                         CadenceIcon::Clock,
                                         CadenceIcon::Clock,
@@ -532,29 +674,26 @@ impl Sidebar {
                                     ))
                                     .child(nav_item(
                                         "nav-dj",
-                                        "nav-dj-fill",
                                         dj::DISPLAY_NAME,
                                         CadenceIcon::Bot,
                                         CadenceIcon::Bot,
                                         NavTarget::DjX,
                                         cx,
-                                    )),
+                                    ))
+                                    .when(!pinned.is_empty(), |rows| {
+                                        rows.child(fold.heading(
+                                            palette,
+                                            "Pinned",
+                                            PINNED_HEADING_HEIGHT,
+                                        ))
+                                        .children(pinned)
+                                    }),
                             )
-                            .when(show_pinned && !collapsed, |sections| {
-                                sections.child(div().child(pinned_section).with_animation(
-                                    ("sidebar-pinned", animation_id),
-                                    row_animation.clone(),
-                                    move |pinned, delta| {
-                                        pinned
-                                            .opacity(start_progress + (1. - start_progress) * delta)
-                                    },
-                                ))
-                            })
                             .child(div().flex_none().h(px(SIDEBAR_CONTENT_PAD))),
                     ),
             )
             .with_animation(
-                ("sidebar-width", animation_id),
+                ("sidebar-width", self.transition_generation as usize),
                 Animation::new(animation_duration).with_easing(smooth_out()),
                 move |sidebar, delta| {
                     let width = interpolate_sidebar_width(start_width, target_width, delta);
@@ -567,6 +706,11 @@ impl Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.panel(cx)
+        div()
+            .h_full()
+            .flex_none()
+            .child(self.panel(cx))
+            // Outside the panel, which cuts off whatever leaves the rail.
+            .child(self.hints.clone())
     }
 }

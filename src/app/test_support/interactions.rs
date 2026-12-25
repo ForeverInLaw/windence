@@ -4,6 +4,8 @@ mod library_search;
 mod liked_search;
 #[path = "playlist_search.rs"]
 mod playlist_search;
+#[path = "rail.rs"]
+mod rail;
 #[path = "rows.rs"]
 mod rows;
 
