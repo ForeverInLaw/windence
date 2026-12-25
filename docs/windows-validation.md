@@ -134,6 +134,15 @@ survive. Older comparison artifacts keep their original Cadence filenames.
       everything in it. Ctrl+F focuses the field. In a narrow window the
       empty field folds into a magnifier, and the open field takes its own
       row under the heading.
+- [ ] Click the playing track's row: it pauses, and a second click resumes.
+      A double click on another track starts it and does not pause it.
+      The artist and album in a row open their pages without playing the row.
+- [ ] On Home, the shelf arrows move the row smoothly and dim at each end.
+      The mouse wheel takes over while the row moves.
+- [ ] Collapse the sidebar. Pinned covers stay and open their playlists.
+      Pointing at an icon or cover shows its name beside the rail. Drag a
+      cover to reorder it, open and close a pinned folder, and expand the
+      sidebar from the logo.
 - [ ] Copy the redirect URI in onboarding. Its confirmation disappears
       after four seconds without mouse or keyboard input. Timed
       confirmations in the main window also disappear without input.
