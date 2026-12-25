@@ -138,9 +138,9 @@ To build our own installer and a zip:
 scripts\package-windows.ps1
 ```
 
-The development installer and ZIP are written to `dist\development` and kept
+The installer and ZIP are written to `dist\development` and kept
 in GitHub Actions artifacts. They are unsigned and can show a Windows publisher
-warning. GitHub releases direct users to Microsoft Store and its installer.
+warning. Stable GitHub releases carry the installer but not the ZIP.
 
 ## Validate changes
 
