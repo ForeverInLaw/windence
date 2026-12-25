@@ -52,6 +52,18 @@ function Get-WindowsSdkTool {
     return $tool.FullName
 }
 
+# Waits for a started Windence to show its first window and returns the process.
+function Wait-WindenceWindow {
+    $deadline = (Get-Date).AddSeconds(30)
+    do {
+        Start-Sleep -Milliseconds 500
+        $process = Get-Process Windence -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($process) { $process.Refresh() }
+    } until (($process -and $process.MainWindowHandle -ne 0) -or (Get-Date) -gt $deadline)
+    if (-not $process -or $process.MainWindowHandle -eq 0) { throw 'Onboarding window did not open' }
+    return $process
+}
+
 function Write-PackageChecksum {
     param([string]$Path)
     $hash = (Get-FileHash $Path -Algorithm SHA256).Hash

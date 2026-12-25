@@ -62,6 +62,8 @@ try {
         & $iscc.FullName "/DAppVersion=$version" (Join-Path $PSScriptRoot 'cadence.iss') | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
         Write-Host "Wrote $(Join-Path $dist "Windence-$version-windows-x64-setup.exe")"
+    } elseif ($ExpectedVersion) {
+        throw 'Inno Setup (ISCC.exe) not found; a release needs the installer'
     } else {
         Write-Warning 'Inno Setup (ISCC.exe) not found; built the zip only.'
     }

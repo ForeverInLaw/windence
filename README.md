@@ -32,17 +32,33 @@ our GitHub releases. Microsoft generates this small executable. It downloads
 and installs the latest certified Store version available in your market.
 Store availability can lag behind a source release while certification completes.
 
+If you do not want to use Store, download `Windence-<version>-windows-x64-setup.exe`
+from our [GitHub releases](https://github.com/ForeverInLaw/windence/releases/latest).
+It needs no administrator rights. It does not update itself: to update, quit
+Windence with Ctrl+Q and run the newer installer. It is not signed, so Windows
+may warn about an unknown publisher. You can check that GitHub built the file
+from this repository:
+
+```powershell
+gh attestation verify Windence-<version>-windows-x64-setup.exe --repo ForeverInLaw/windence
+```
+
 You need:
 
 - Windows 10 version 2004 (build 19041) or newer, or Windows 11, on an x64 PC.
 - A Spotify Premium account.
 - A Spotify developer Client ID. Windence guides you through setup on first launch.
 
-If you used an older Cadence or Windence installer, close that app completely
-before opening the Store copy. Both use the existing `%APPDATA%\Cadence` profile
-and Windows Credential Manager entries. See the
-[migration checklist](docs/windows-validation.md#store-package) before removing
-the old installation.
+### Switch between the Store version and the installer
+
+Both use the same `%APPDATA%\Cadence` profile and Windows Credential Manager
+entries, so your sign-in and settings carry over. They are still two separate
+apps for Windows, and neither one updates the other. To switch, quit Windence
+with Ctrl+Q, install the other version, then uninstall the first one.
+
+Do not switch to an older version. A newer Windence can upgrade the profile,
+and an older one then refuses to open it. Store can be behind GitHub for a few
+days after a release.
 
 ## Set up Spotify
 
@@ -102,9 +118,9 @@ submission blocks a new one. See the [delivery guide](docs/microsoft-store.md).
 
 The Release workflow also downloads Microsoft's Store installer and verifies
 its Microsoft signature on Windows. This installer always retrieves the latest
-certified Store version; it is separate from our development setup EXE.
-After a successful Store submission, CI creates a GitHub release with this
-installer, the MSIX upload package, checksums and release notes.
+certified Store version. After a successful Store submission, CI creates a
+GitHub release with this installer, our own setup EXE, the MSIX upload package,
+checksums and release notes.
 
 To build the upload package locally:
 
@@ -116,7 +132,7 @@ The unsigned `.msix` in `dist\store` is for Partner Center. It is a technical
 release artifact, not the public installer. Microsoft signs the Store-delivered
 package after certification.
 
-To build development packages:
+To build our own installer and a zip:
 
 ```powershell
 scripts\package-windows.ps1

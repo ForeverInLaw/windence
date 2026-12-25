@@ -16,10 +16,15 @@ releases can include Microsoft's Store Web Installer and the unsigned MSIX
 upload artifact. The Microsoft installer retrieves the latest certified Store
 version. It does not create another update channel or require our own certificate.
 
+Updated on 2026-12-25: the owner decided to publish our own setup EXE on GitHub
+again, next to the Store version. It is for people who do not use Store. It has
+no updater and no signature. Both versions share one profile, but Windows treats
+them as two apps, so neither can update the other. The ZIP stays a development
+artifact.
+
 The Windows Port's public name is Windence. It uses an MSIX package distributed
 through Microsoft Store. Microsoft signs the package after certification and
 delivers updates. The owner does not plan to buy a separate signing certificate.
-EXE and ZIP remain development artifacts in GitHub Actions.
 
 This replaces the WinSparkle recommendation in the earlier
 [updater research](../research/windows-updater.md). That research evaluated the

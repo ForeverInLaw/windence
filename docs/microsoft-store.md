@@ -5,7 +5,8 @@ The owner confirmed the first Store publication on 2026-10-14.
 Temporary certification access has been retired. Version 1.3.3 removes
 review-code sign-in; ordinary Spotify browser sign-in remains available.
 
-Windence uses Microsoft Store for public installation and updates.
+Windence uses Microsoft Store for public installation and updates. GitHub
+releases also carry our own setup EXE, which works without Store and has no updater.
 [IVO-79](https://linear.app/ivoxygen/issue/IVO-79/ustanovka-i-avtoobnovleniya-cherez-microsoft-store)
 tracks packaging, native checks, CI delivery and publication separately.
 CI delivery is enabled. Microsoft Entra access and the published product were
@@ -135,7 +136,7 @@ This job needs no Partner Center credentials and does not build or sign an insta
 
 After package validation, Microsoft signature validation and a successful Store
 submission, the `github-release` job creates a GitHub release with the Microsoft
-installer, unsigned MSIX and their checksums. Only this job has `contents: write`;
+installer, our own setup EXE, unsigned MSIX and their checksums. Only this job has `contents: write`;
 it has no Partner Center credentials. Manual runs create Actions artifacts only.
 Release notes combine `docs/releases/store-downloads.md`, optional notes for the
 tagged version and GitHub-generated changes. They identify the MSIX as a Partner
@@ -198,8 +199,10 @@ This avoids rebuilding the package or moving an existing release tag.
 The job serializes Store submissions across tags. If a submission is pending,
 finish it in Partner Center before retrying. A delivery success means the submission
 was sent, not that Microsoft finished certification or users received the update.
-Development EXE/ZIP and preview tags remain Actions artifacts. Stable tags also
-publish the Microsoft Store installer and MSIX upload package to GitHub Releases.
+The ZIP and preview tags remain Actions artifacts. Stable tags also publish the
+Microsoft Store installer, our own setup EXE and the MSIX upload package to
+GitHub Releases. CI first installs, opens and removes the setup EXE with
+`scripts\test-installer.ps1`.
 
 [CLI draft handling](https://github.com/microsoft/msstore-cli/blob/v0.4.3/MSStore.CLI/Helpers/IStorePackagedAPIExtensions.cs),
 [Store API submission creation](https://learn.microsoft.com/en-us/windows/uwp/monetize/create-an-app-submission),
