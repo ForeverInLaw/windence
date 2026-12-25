@@ -16,13 +16,13 @@ pub(super) enum LibrarySection {
 /// The persistence key under which Liked Songs remembers its sort.
 const LIKED_SORT_KEY: &str = "liked";
 
-const LIKED_SEARCH: components::HeadingSearchIds = components::HeadingSearchIds {
+const LIKED_SEARCH: components::HeadingSearchSpec = components::HeadingSearchSpec {
     input: "liked-search-input",
     open: "liked-search-open",
     label: "Search in Liked Songs",
 };
 
-const PLAYLISTS_SEARCH: components::HeadingSearchIds = components::HeadingSearchIds {
+const PLAYLISTS_SEARCH: components::HeadingSearchSpec = components::HeadingSearchSpec {
     input: "playlist-library-search-input",
     open: "playlist-library-search-open",
     label: "Search in Your Library",
@@ -81,7 +81,7 @@ impl LibrarySection {
     }
 
     /// Which lists can be searched. The local history cannot.
-    fn search_ids(self) -> Option<components::HeadingSearchIds> {
+    fn search_spec(self) -> Option<components::HeadingSearchSpec> {
         match self {
             Self::LikedSongs => Some(LIKED_SEARCH),
             Self::Recent => None,
@@ -132,8 +132,8 @@ impl LibraryTracksPage {
     ) -> Self {
         let tracks = cx.new(|cx| track_list::TrackList::new(cx));
         let search = section
-            .search_ids()
-            .map(|ids| components::HeadingSearch::new(ids, window, cx));
+            .search_spec()
+            .map(|spec| components::HeadingSearch::new(spec, window, cx));
         let search_subscription = search.as_ref().map(|search| {
             cx.subscribe(search.input(), |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {

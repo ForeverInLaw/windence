@@ -95,7 +95,7 @@ pub(super) fn search_field(
 
 /// The element ids and wording that tell one [`HeadingSearch`] from another.
 #[derive(Clone, Copy)]
-pub(super) struct HeadingSearchIds {
+pub(super) struct HeadingSearchSpec {
     pub(super) input: &'static str,
     /// The magnifier an idle field folds into on a narrow page.
     pub(super) open: &'static str,
@@ -110,7 +110,7 @@ pub(super) struct HeadingSearchIds {
 /// the heading. The page subscribes to `input` and does the filtering.
 pub(super) struct HeadingSearch {
     input: Entity<InputState>,
-    ids: HeadingSearchIds,
+    spec: HeadingSearchSpec,
 }
 
 /// Where the search is drawn this frame: in the heading or in the row under
@@ -121,13 +121,13 @@ pub(super) struct HeadingSearchSlots {
 }
 
 impl HeadingSearch {
-    pub(super) fn new(ids: HeadingSearchIds, window: &mut Window, cx: &mut App) -> Self {
+    pub(super) fn new(spec: HeadingSearchSpec, window: &mut Window, cx: &mut App) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(ids.label)
+                .placeholder(spec.label)
                 .clean_on_escape()
         });
-        Self { input, ids }
+        Self { input, spec }
     }
 
     pub(super) fn input(&self) -> &Entity<InputState> {
@@ -157,8 +157,8 @@ impl HeadingSearch {
             search_field(
                 palette,
                 &self.input,
-                self.ids.input,
-                self.ids.label,
+                self.spec.input,
+                self.spec.label,
                 window,
                 cx,
             )
@@ -185,9 +185,14 @@ impl HeadingSearch {
         }
         HeadingSearchSlots {
             heading: Some(
-                icon_button(palette, self.ids.open, CadenceIcon::Search, self.ids.label)
-                    .on_click(move |_, window, cx| window.focus(&focus_handle, cx))
-                    .into_any_element(),
+                icon_button(
+                    palette,
+                    self.spec.open,
+                    CadenceIcon::Search,
+                    self.spec.label,
+                )
+                .on_click(move |_, window, cx| window.focus(&focus_handle, cx))
+                .into_any_element(),
             ),
             row: None,
         }
