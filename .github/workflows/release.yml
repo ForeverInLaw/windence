@@ -1,6 +1,6 @@
 name: Release
 
-# Manual runs build Store upload packages and development artifacts.
+# Manual runs build the Store upload package, our own installer and a zip.
 # A separate job downloads and verifies Microsoft's public Store installer.
 # Stable tags submit Store updates only after the owner enables Store delivery.
 on:
@@ -88,6 +88,13 @@ jobs:
           powershell.exe -NoProfile -File scripts\test-msix.ps1 -PackagePath $package[0].FullName
           if ($LASTEXITCODE -ne 0) { throw 'MSIX installation or onboarding failed' }
 
+      - name: Validate our installer
+        run: |
+          $setup = @(Get-ChildItem dist\development -File -Filter 'Windence-*-setup.exe')
+          if ($setup.Count -ne 1) { throw 'Expected one installer' }
+          powershell.exe -NoProfile -File scripts\test-installer.ps1 -InstallerPath $setup[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Installer check failed' }
+
       - name: Upload Store package for Partner Center
         if: github.ref_type != 'tag' || !contains(github.ref_name, '-')
         uses: actions/upload-artifact@v7
@@ -133,11 +140,13 @@ jobs:
 
       # Lets anyone confirm the download was built here, from this commit:
       #   gh attestation verify <file> --repo ForeverInLaw/windence
-      - name: Attest the Store package
+      - name: Attest the published packages
         if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/store/*.msix
+          subject-path: |
+            dist/store/*.msix
+            dist/development/*-setup.exe
 
   store-installer:
     name: Microsoft Store installer
@@ -224,6 +233,10 @@ jobs:
         with:
           name: windence-store-installer
           path: dist/store-installer
+      - uses: actions/download-artifact@v7
+        with:
+          name: windence-windows-x64
+          path: dist/development
       - name: Publish the verified downloads and release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -236,8 +249,11 @@ jobs:
           if (Test-Path $changes) { $notes += "`n" + (Get-Content $changes -Raw) }
           $notesFile = Join-Path $env:RUNNER_TEMP 'windence-release-notes.md'
           $notes | Set-Content $notesFile -Encoding utf8
-          $assets = @(Get-ChildItem dist\store, dist\store-installer -File | ForEach-Object FullName)
-          if ($assets.Count -ne 4) { throw 'Expected MSIX, Microsoft installer and their two checksums' }
+          $assets = @(
+              Get-ChildItem dist\store, dist\store-installer -File
+              Get-ChildItem dist\development -File -Filter 'Windence-*-setup.exe*'
+          ) | ForEach-Object FullName
+          if ($assets.Count -ne 6) { throw 'Expected MSIX, both installers and their three checksums' }
           gh release create $env:RELEASE_TAG @assets --verify-tag --latest `
             --title "Windence $version" --notes-file $notesFile --generate-notes
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release publication failed' }

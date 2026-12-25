@@ -56,13 +56,7 @@ try {
     }
     $env:SPOTIFY_CLIENT_ID = $null
     Start-Process explorer.exe -ArgumentList "shell:AppsFolder\$($installed.PackageFamilyName)!Windence"
-    $deadline = (Get-Date).AddSeconds(30)
-    do {
-        Start-Sleep -Milliseconds 500
-        $process = Get-Process Windence -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($process) { $process.Refresh() }
-    } until (($process -and $process.MainWindowHandle -ne 0) -or (Get-Date) -gt $deadline)
-    if (-not $process -or $process.MainWindowHandle -eq 0) { throw 'Packaged onboarding window did not open' }
+    $process = Wait-WindenceWindow
     if (-not (Test-Path (Join-Path $profile 'cadence.sqlite3'))) {
         throw 'The packaged app did not use the existing unvirtualized profile path'
     }

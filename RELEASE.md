@@ -9,14 +9,14 @@ pull request publishes anything.
 2. Tag and push:
 
    ```powershell
-   git tag -a v0.5.0 -m "Cadence 0.5.0"
+   git tag -a v0.5.0 -m "Windence 0.5.0"
    git push origin v0.5.0
    ```
 
 That is the whole job. The Release workflow does the rest.
 
-Give the tag a suffix, such as `v0.5.0-rc1`, and the release is published as a
-pre-release. It stays off the download people land on.
+Give the tag a suffix, such as `v0.5.0-rc1`, and the workflow only builds
+artifacts. Nothing goes to Store or to the GitHub releases page.
 
 ## What the workflow does
 
@@ -27,22 +27,27 @@ does cache the compiled dependencies between releases, which matters more than
 it sounds: gpui, librespot and SQLite all build from source, and on a
 cold run that is nearly the whole job.
 
-1. Builds and packages the binary through `scripts/package-windows.ps1`. The
-   script stops if the tag and the version in `Cargo.toml` disagree, so a
-   mistyped tag never reaches the release page.
-2. Uploads the installer and the zip as a workflow artifact.
-3. Attests the build with GitHub, so anyone can check a download came from this
-   repository:
+1. Builds the binary once and packages it as our own installer, a zip and the
+   MSIX for Microsoft Store. The scripts stop if the tag and the version in
+   `Cargo.toml` disagree.
+2. Installs and opens the MSIX and our installer on the clean runner, then
+   removes them.
+3. Attests the MSIX and our installer with GitHub, so anyone can check a
+   download came from this repository:
 
    ```powershell
-   gh attestation verify Cadence-0.5.0-windows-x64-setup.exe --repo ForeverInLaw/windence
+   gh attestation verify Windence-1.5.0-windows-x64-setup.exe --repo ForeverInLaw/windence
    ```
 
-4. Writes the release notes from the commits since the previous tag.
-5. Publishes the release with the installer, the zip and their `.sha256` files.
+4. Downloads Microsoft's Store installer and checks its signature.
+5. Submits the MSIX to Microsoft Store. See the
+   [delivery guide](docs/microsoft-store.md).
+6. Publishes the GitHub release with our installer, Microsoft's installer, the
+   MSIX and their `.sha256` files. The zip stays a workflow artifact.
 
-Start the workflow by hand from the Actions tab and it stops after step 2. Use
-that to test a packaging change without spending a tag on it.
+Step 6 waits for step 5: if the Store submission fails, there is no GitHub
+release either. Start the workflow by hand from the Actions tab and it builds
+and checks everything, but submits and publishes nothing.
 
 ## The release notes
 
