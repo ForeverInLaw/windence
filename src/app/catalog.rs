@@ -314,6 +314,7 @@ impl ArtistPage {
         )
         .flex_1()
         .min_h_0()
+        .mx(px(-ALBUM_CARD_PAD))
     }
 
     fn album_card(&self, album: &model::Album, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -329,11 +330,11 @@ impl ArtistPage {
             .flex_1()
             .min_w_0()
             .h(px(244.))
-            .p(px(10.))
+            .p(px(ALBUM_CARD_PAD))
             .flex_col()
-            .items_center()
+            .items_start()
             .justify_start()
-            .rounded(px(16.))
+            .rounded(px(12.))
             .hover(|style| style.bg(rgb(palette.surface_hover)))
             .child(
                 div()
@@ -348,7 +349,7 @@ impl ArtistPage {
                         &self.image_cache,
                         album.artwork_url.as_deref(),
                         152.,
-                        14.,
+                        components::LARGE_ARTWORK_RADIUS,
                         CadenceIcon::Music,
                     ))
                     .child(
@@ -380,6 +381,9 @@ impl ArtistPage {
             .into_any_element()
     }
 }
+
+/// The space around a release's cover, which its hover fill shows in.
+const ALBUM_CARD_PAD: f32 = 10.;
 
 /// One album and its tracks.
 pub(super) struct AlbumPage {
@@ -560,12 +564,13 @@ impl Render for SearchPage {
             self.playlist_list
                 .update(cx, |list, cx| list.show(list_id, playlists, cx));
             self.playlist_list.clone().into_any_element()
+        } else if searching && !loaded {
+            components::loading_list(palette, "Searching…")
         } else {
-            let message = match (loaded, searching) {
-                (true, _) if kind == SearchKind::Tracks => "No tracks found",
-                (true, _) => "No playlists found",
-                (_, true) => "Searching…",
-                _ => "Press Return to search",
+            let message = match (loaded, kind) {
+                (true, SearchKind::Tracks) => "No tracks found",
+                (true, SearchKind::Playlists) => "No playlists found",
+                (false, _) => "Press Enter to search",
             };
             components::empty_state(palette, message).into_any_element()
         };
@@ -640,7 +645,7 @@ impl Render for ArtistPage {
             components::empty_state(palette, format!("Unable to load artist: {error}"))
                 .into_any_element()
         } else if !self.loaded {
-            components::empty_state(palette, "Loading artist…").into_any_element()
+            components::loading_list(palette, "Loading artist…")
         } else if section == ArtistSection::Popular && !tracks.is_empty() {
             let list_id = (ElementId::from("artist-popular"), source_id);
             self.track_list.update(cx, |list, cx| {
@@ -778,7 +783,7 @@ impl Render for AlbumPage {
         } else if loaded {
             components::empty_state(palette, "No playable tracks in this album").into_any_element()
         } else {
-            components::empty_state(palette, "Loading album…").into_any_element()
+            components::loading_list(palette, "Loading album…")
         };
         let playback_tracks = tracks;
         let shuffle_tracks = playback_tracks.clone();
@@ -792,7 +797,7 @@ impl Render for AlbumPage {
                         &self.image_cache,
                         artwork_url.as_deref(),
                         176.,
-                        28.,
+                        components::LARGE_ARTWORK_RADIUS,
                         CadenceIcon::Music,
                     ))
                     .child(

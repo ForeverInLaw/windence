@@ -6,6 +6,10 @@ use super::icons::CadenceIcon;
 /// surround the Windows traffic lights floating inside it.
 const SIDEBAR_TOP_PADDING: f32 = 52.;
 
+/// A pinned playlist's cover. With the gap beside it, names start where the
+/// navigation labels above them do.
+const PINNED_ART_SIZE: f32 = 24.;
+
 /// Navigation the sidebar asks the workspace to perform.
 pub(super) enum SidebarEvent {
     Navigate(Route),
@@ -27,6 +31,7 @@ enum NavTarget {
 /// The library navigation rail.
 pub(super) struct Sidebar {
     library: Entity<library::Library>,
+    image_cache: Entity<image_cache::BoundedImageCache>,
     brand_mark: Arc<gpui_kit::Image>,
     /// The route to highlight, pushed by the workspace when it navigates.
     route: Route,
@@ -60,6 +65,7 @@ impl Sidebar {
         };
         Self {
             library: services::AppServices::library(cx),
+            image_cache: services::AppServices::image_cache(cx),
             brand_mark: services::AppServices::brand_mark(cx),
             route: Route::LikedSongs,
             pinned_origin: Route::LikedSongs,
@@ -143,16 +149,18 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let button = components::button(palette, ("pinned-item", index))
-            .h(px(32.))
+            .h(px(36.))
             .w_full()
             .min_w_0()
             .justify_start()
-            .pl(px(2. + row.depth() as f32 * 12.))
-            .pr(px(2.))
+            .rounded(px(8.))
+            .pl(px(NAV_ROW_PAD + row.depth() as f32 * 12.))
+            .pr(px(NAV_ROW_PAD))
             .gap(px(8.))
             .overflow_hidden()
             .text_size(px(14.))
-            .text_color(rgb(palette.text));
+            .text_color(rgb(palette.text))
+            .hover(|style| style.bg(rgb(palette.surface_hover)));
         // Pin order is hand-made, so every row in this section can be
         // picked up and dropped on another to take its place.
         let uri = row.uri();
@@ -172,6 +180,14 @@ impl Sidebar {
         );
         match row {
             library_index::LibraryRow::Playlist { playlist, .. } => button
+                .child(components::artwork(
+                    palette,
+                    &self.image_cache,
+                    playlist.artwork_url.as_deref(),
+                    PINNED_ART_SIZE,
+                    components::ARTWORK_RADIUS,
+                    CadenceIcon::ListMusic,
+                ))
                 .child(row_label(playlist.name.clone()))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(SidebarEvent::OpenPlaylist {
@@ -186,15 +202,22 @@ impl Sidebar {
                 expanded,
                 ..
             } => button
-                .child(components::icon(
-                    if expanded {
-                        CadenceIcon::FolderOpen
-                    } else {
-                        CadenceIcon::Folder
-                    },
-                    15.,
-                    palette.text_muted,
-                ))
+                .child(
+                    div()
+                        .w(px(PINNED_ART_SIZE))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(components::icon(
+                            if expanded {
+                                CadenceIcon::FolderOpen
+                            } else {
+                                CadenceIcon::Folder
+                            },
+                            16.,
+                            palette.text_muted,
+                        )),
+                )
                 .child(row_label(name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let uri = uri.clone();
@@ -247,19 +270,25 @@ impl Sidebar {
             let fill =
                 div()
                     .h(px(42.))
-                    .rounded(px(12.))
+                    .rounded(px(8.))
                     .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(px(12.))
                     .pr(px(NAV_ROW_PAD))
-                    .when(selected, |fill| fill.bg(rgb(palette.selection)))
-                    .hover(|style| style.bg(rgb(palette.surface_raised)))
+                    .when(selected, |fill| fill.bg(rgb(palette.selected)))
+                    .when(!selected, |fill| {
+                        fill.hover(|style| style.bg(rgb(palette.surface_hover)))
+                    })
                     .child(div().w(px(20.)).flex_none().flex().items_center().child(
                         components::icon(
                             if selected { selected_icon } else { icon },
                             17.,
-                            palette.text_primary,
+                            if selected {
+                                palette.text_primary
+                            } else {
+                                palette.text
+                            },
                         ),
                     ))
                     .child(div().whitespace_nowrap().child(label).with_animation(
@@ -296,7 +325,7 @@ impl Sidebar {
                     palette.text
                 }))
                 .text_size(px(14.))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(fill)
                 .on_click(cx.listener(move |_, _, _, cx| match target {
                     NavTarget::Route(target) => cx.emit(SidebarEvent::Navigate(target)),
@@ -306,9 +335,9 @@ impl Sidebar {
                     }),
                 }))
         };
-        let mut pinned_section = div().flex().flex_col().gap(px(4.)).px(px(10.)).child(
+        let mut pinned_section = div().flex().flex_col().gap(px(2.)).child(
             div()
-                .px(px(2.))
+                .px(px(NAV_ROW_PAD))
                 .pb(px(4.))
                 .child(components::section_label(palette, "Pinned")),
         );
@@ -326,7 +355,7 @@ impl Sidebar {
             .items_center()
             .gap(px(16.5))
             .pr(px(BRAND_ROW_PAD))
-            .hover(|style| style.bg(rgb(palette.control)))
+            .hover(|style| style.bg(rgb(palette.surface_hover)))
             .child(
                 img(self.brand_mark.clone())
                     .size(px(BRAND_LOGO_SIZE))
@@ -444,7 +473,7 @@ impl Sidebar {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.))
+                                    .gap(px(2.))
                                     // Home is Spotify's page, not a library
                                     // item, so it sits above the label.
                                     .child(nav_item(

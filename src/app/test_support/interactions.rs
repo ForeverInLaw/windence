@@ -1088,7 +1088,7 @@ fn icon_buttons_announce_their_actions_in_human_words() {
         let expected = [
             ("next", "Next track"),
             ("previous", "Previous track"),
-            ("volume", "Volume"),
+            ("volume", "Mute"),
             ("queue-toggle", "Queue"),
             ("shuffle-toggle", "Shuffle"),
             // The transport button is state-dependent: the fixture starts

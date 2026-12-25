@@ -117,7 +117,6 @@ impl Toolbar {
             .w(px(if compact { 340. } else { 520. }))
             .h(px(40.))
             .justify_start()
-            .gap(px(10.))
             .text_size(px(14.))
             .text_color(rgb(palette.text_muted))
             .child(components::icon(
@@ -143,7 +142,11 @@ impl Toolbar {
                     .bg(rgb(palette.surface_raised))
                     .text_color(rgb(palette.text))
                     .text_size(px(11.))
-                    .child("⌘ K"),
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘ K"
+                    } else {
+                        "Ctrl K"
+                    }),
             )
     }
 
@@ -173,13 +176,8 @@ impl Toolbar {
         )
     }
 
-    /// The menu under the account button. It grows from the trigger: the
-    /// entrance is the fade from `SCALE_STEP` opacity plus a start inset
-    /// that pulls the anchored surface up toward the button's corner, on
-    /// `QUICK` with the smooth-out curve. Nothing else's layout moves — the
-    /// menu is `deferred` and absolute. Closing is an unmount (the state
-    /// flip tears the element down), so every open starts its animation
-    /// from zero: there is no closing state to carry a stale scale.
+    /// The menu under the account button. Nothing else's layout moves when
+    /// it opens: it is `deferred` and absolute.
     fn account_menu(&self, palette: CadencePalette, cx: &mut Context<Self>) -> impl IntoElement {
         let profile_name = self.profile_name(cx);
         let can_connect = matches!(
@@ -187,7 +185,7 @@ impl Toolbar {
             ConnectionState::AuthorizationRequired
         );
 
-        components::menu_surface(palette)
+        let menu = components::menu_surface(palette)
             .on_mouse_up_out(
                 gpui_kit::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close_menu(cx)),
@@ -197,16 +195,8 @@ impl Toolbar {
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
             )
             .absolute()
-            .top(px(48.))
-            .right_0()
-            .with_animation(
-                "account-menu-open",
-                Animation::new(QUICK).with_easing(smooth_out()),
-                move |menu, delta| {
-                    menu.opacity(SCALE_STEP + (1. - SCALE_STEP) * delta)
-                        .top(px(48. + MENU_OPEN_INSET * (1. - delta)))
-                },
-            )
+            .right_0();
+        menu_entrance(menu, "account-menu-open", 48.)
             .child(
                 div()
                     .px(px(10.))
@@ -420,7 +410,7 @@ pub(super) fn spotify_app_change_confirmation(
         .flex()
         .items_center()
         .justify_center()
-        // The card grows in from `SCALE_STEP` while fading, on `FAST`. The
+        // The card fades in on `FAST`. The
         // scrim stays static: what arrives is the question, not the dimming.
         // Out is an unmount, like every other surface here — a softer exit
         // would hold the modal up after the state that drew it is gone.
@@ -484,7 +474,7 @@ pub(super) fn spotify_app_change_confirmation(
                 .with_animation(
                     "app-change-card-open",
                     Animation::new(FAST).with_easing(smooth_out()),
-                    move |card, delta| card.opacity(SCALE_STEP + (1. - SCALE_STEP) * delta),
+                    move |card, delta| card.opacity(entrance_opacity(delta)),
                 ),
         )
 }

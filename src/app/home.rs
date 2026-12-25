@@ -15,7 +15,7 @@ const CARD_GAP: f32 = 12.;
 const ARTWORK_SIZE: f32 = CARD_WIDTH - 2. * CARD_PAD;
 /// Every shelf is one row of this height, which is what lets the page
 /// virtualize them: only the shelves on screen lay out and load artwork.
-const SHELF_HEIGHT: f32 = 288.;
+const SHELF_HEIGHT: f32 = 280.;
 
 /// Spotify's Home page: the curated shelves the account is offered, each a
 /// row of cards that opens the playlist, album or artist it names.
@@ -169,7 +169,14 @@ impl HomePage {
         // not the page; without this the list would read it as vertical.
         // The list offers no builder for the flag, so it is set directly.
         list.interactivity().base_style.restrict_scroll_to_axis = Some(true);
-        list.flex_1().min_h_0().into_any_element()
+        // Cards pad their artwork for the hover fill, so the list reaches
+        // that much further left to line covers up with the headings. On the
+        // right it runs to the window's edge: a cut card says there is more.
+        list.flex_1()
+            .min_h_0()
+            .ml(px(-CARD_PAD))
+            .mr(px(-components::PAGE_PADDING))
+            .into_any_element()
     }
 
     /// One shelf: its title with paging arrows, then its cards in a row that
@@ -203,7 +210,9 @@ impl HomePage {
             ))
         };
         let header = div()
-            .h(px(32.))
+            .h(px(40.))
+            .pl(px(CARD_PAD))
+            .pr(px(components::PAGE_PADDING))
             .flex()
             .items_center()
             .justify_between()
@@ -248,6 +257,7 @@ impl HomePage {
             .flex()
             .items_start()
             .gap(px(CARD_GAP))
+            .pr(px(components::PAGE_PADDING))
             .children(
                 shelf
                     .cards
@@ -265,7 +275,7 @@ impl HomePage {
             .h(px(SHELF_HEIGHT))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(4.))
             .child(header)
             .child(row)
             .into_any_element()
@@ -287,13 +297,13 @@ impl HomePage {
                     (None, Some(owner)) => format!("By {owner}"),
                     (None, None) => "Playlist".to_owned(),
                 },
-                8.,
+                components::LARGE_ARTWORK_RADIUS,
                 CadenceIcon::ListMusic,
             ),
             model::HomeCardKind::Album => (
                 PageEvent::OpenAlbum(card.album()?),
                 card.owner.clone().unwrap_or_else(|| "Album".to_owned()),
-                8.,
+                components::LARGE_ARTWORK_RADIUS,
                 CadenceIcon::Music,
             ),
             model::HomeCardKind::Artist => (
@@ -318,7 +328,7 @@ impl HomePage {
                 .p(px(CARD_PAD))
                 .gap(px(8.))
                 .rounded(px(12.))
-                .hover(|style| style.bg(rgb(palette.surface_raised)))
+                .hover(|style| style.bg(rgb(palette.surface_hover)))
                 .child(components::artwork(
                     palette,
                     &self.image_cache,
@@ -330,19 +340,21 @@ impl HomePage {
                 .child(
                     div()
                         .w_full()
-                        .truncate()
-                        .text_size(px(14.))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(rgb(palette.text_primary))
-                        .child(card.name.clone()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(palette.text_muted))
-                        .child(subtitle),
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(rgb(palette.text_primary))
+                                .child(card.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(rgb(palette.text_muted))
+                                .child(subtitle),
+                        ),
                 )
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(open.clone())))
                 .into_any_element(),
@@ -407,6 +419,53 @@ impl HomePage {
     }
 }
 
+/// Stands in for the shelves while the feed loads, in the shape they take.
+fn loading_shelves(palette: CadencePalette) -> AnyElement {
+    let card = |_| {
+        div()
+            .flex_none()
+            .w(px(CARD_WIDTH))
+            .p(px(CARD_PAD))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(components::placeholder(
+                palette,
+                ARTWORK_SIZE,
+                ARTWORK_SIZE,
+                components::LARGE_ARTWORK_RADIUS,
+            ))
+            .child(components::placeholder(palette, 112., 10., 5.))
+            .child(components::placeholder(palette, 72., 8., 4.))
+    };
+    let shelf = |title_width| {
+        div()
+            .h(px(SHELF_HEIGHT))
+            .child(
+                div()
+                    .h(px(44.))
+                    .pl(px(CARD_PAD))
+                    .flex()
+                    .items_center()
+                    .child(components::placeholder(palette, title_width, 16., 8.)),
+            )
+            .child(div().flex().gap(px(CARD_GAP)).children((0..8).map(card)))
+    };
+    div()
+        .id("home-loading")
+        .aria_label("Loading your Home page…")
+        .flex_1()
+        .min_h_0()
+        .ml(px(-CARD_PAD))
+        .mr(px(-components::PAGE_PADDING))
+        .overflow_hidden()
+        .child(pulse(
+            div().child(shelf(148.)).child(shelf(196.)),
+            "home-loading-pulse",
+        ))
+        .into_any_element()
+}
+
 /// Moves a shelf's row one viewport along `direction` (-1 back, 1 forward),
 /// stopping at either end.
 fn page_shelf(scroll: &ScrollHandle, direction: f32) {
@@ -433,9 +492,7 @@ impl Render for HomePage {
             }
             (Some(count), _) => self.shelves(count, cx),
             (None, Some(error)) => self.error_state(error, palette, cx),
-            (None, None) => {
-                components::empty_state(palette, "Loading your Home page…").into_any_element()
-            }
+            (None, None) => loading_shelves(palette),
         };
 
         components::page("home-page")

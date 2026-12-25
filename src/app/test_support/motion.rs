@@ -73,6 +73,26 @@ fn reduced_motion_renders_the_queue_drawer_settled() {
     fixture.window(|window, _| assert!(window.try_find("close-queue").is_none()));
 }
 
+/// The drawer belongs to the window's right edge, so it arrives from beyond
+/// it and moves left into place.
+#[test]
+fn the_queue_drawer_slides_in_from_the_right_edge() {
+    let mut fixture = Fixture::new();
+    fixture.update(|workspace, _, cx| {
+        workspace
+            .player_bar
+            .update(cx, |bar, cx| bar.set_queue_open(true, cx));
+    });
+    let first = fixture.window(|window, _| window.find("close-queue").bounds().left());
+    fixture.cx.update(|cx| cx.set_reduce_motion(true));
+    fixture.update(|workspace, _, cx| workspace.queue_drawer.update(cx, |_, cx| cx.notify()));
+    let settled = fixture.window(|window, _| window.find("close-queue").bounds().left());
+    assert!(
+        first > settled,
+        "started at {first:?}, rests at {settled:?}"
+    );
+}
+
 /// With reduced motion on, the banner is already at its rest position:
 /// nothing mid-rise, nothing transparent.
 #[test]

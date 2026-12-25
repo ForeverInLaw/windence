@@ -58,6 +58,11 @@ impl Scrubber {
         }
     }
 
+    /// Whether the pointer is holding the thumb.
+    pub(super) fn active(&self) -> bool {
+        self.gesture.is_some()
+    }
+
     pub(super) fn drag_to(&mut self, pointer_x: Pixels) {
         if let Some(gesture) = self.gesture.as_mut()
             && let Some(position_ms) =
