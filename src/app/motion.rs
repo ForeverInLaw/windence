@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::{ease_in_out, ease_out_quint};
+use gpui_kit::{AnimationElement, ease_in_out, ease_out_quint};
 
 /// The one motion scale every animated surface draws its timings, curves and
 /// steps from. Nothing outside this module invents a duration or an easing.
@@ -15,13 +15,16 @@ use gpui_kit::{ease_in_out, ease_out_quint};
 /// and stops scheduling frames.
 ///
 /// What each surface animates, exactly:
-/// - the notice banner: opacity and its `top` offset (rise), on `MEDIUM`;
-/// - the account, row and sort menus: opacity plus a `top` start inset
-///   toward the trigger, on `QUICK`;
+/// - the notice banner: opacity and its `top` offset, down from the window's top
+///   edge, on `MEDIUM`;
+/// - the account, row and sort menus: opacity plus a short drop from the
+///   trigger, on `QUICK`;
 /// - the confirmation modal card: opacity, on `FAST` (the grow is implied
 ///   by the fade — Div has no transform at this pin);
-/// - the queue drawer: its `right` offset and opacity, on `FAST`;
-/// - the sidebar rail: its own width and row fills, on its distance-scaled
+/// - the queue drawer: its `right` offset, in from the window's right edge,
+///   and opacity, on `FAST`;
+/// - loading placeholders: opacity, on the repeating `PULSE`;
+/// - the sidebar rail: its own width, row fills and section headings, on its distance-scaled
 ///   variant of this scale (`SIDEBAR_OPEN_MILLIS` / `SIDEBAR_FLOOR_MILLIS`);
 /// - hover reveals (heart, row actions): a visibility flip, which is not an
 ///   animation at this pin — see `track_row.rs` for why opacity cannot take
@@ -67,18 +70,53 @@ pub(super) fn bounce() -> impl Fn(f32) -> f32 {
     gpui_kit::bounce(smooth_out())
 }
 
-/// A menu or modal starts a step under full opacity and eases to it — the
-/// visible stand-in for the scale grow, while Div has no transform.
-pub(super) const SCALE_STEP: f32 = 0.96;
+/// How opaque an arriving surface is on its first frame. Not zero: the
+/// surface takes clicks and focus from that frame, so it must be seen.
+const ENTRANCE_OPACITY: f32 = 0.2;
 
-/// How far below its place a surface starts its arrival: the banner rises
-/// this far, the drawer keeps this much of itself inside the window at the
-/// first frame so the slide reads as a move rather than a pop.
-pub(super) const RISE_DISTANCE: f32 = 24.;
+/// The opacity of an arriving surface `delta` of the way through.
+pub(super) fn entrance_opacity(delta: f32) -> f32 {
+    ENTRANCE_OPACITY + (1. - ENTRANCE_OPACITY) * delta
+}
 
-/// How far below its rest place an anchored menu starts, growing up into
-/// its anchor as it fades in.
-pub(super) const MENU_OPEN_INSET: f32 = 8.;
+/// How far a surface travels in from the window edge it belongs to: the
+/// banner from the top, the drawer from the right.
+pub(super) const EDGE_DISTANCE: f32 = 24.;
+
+/// How far above its rest place a menu starts, so it drops out of the
+/// button that opened it.
+const MENU_DROP: f32 = 8.;
+
+/// Opens a menu whose rest place is `top`. Closing unmounts it, so every
+/// opening starts from zero.
+pub(super) fn menu_entrance(
+    menu: Div,
+    id: impl Into<ElementId>,
+    top: f32,
+) -> AnimationElement<Div> {
+    menu.with_animation(
+        id,
+        Animation::new(QUICK).with_easing(smooth_out()),
+        move |menu, delta| {
+            menu.opacity(entrance_opacity(delta))
+                .top(px(top - MENU_DROP * (1. - delta)))
+        },
+    )
+}
+
+/// One breath of a loading placeholder.
+const PULSE: Duration = Duration::from_millis(1600);
+
+/// Fades placeholder shapes in and out while their contents load.
+pub(super) fn pulse(shapes: Div, id: impl Into<ElementId>) -> AnimationElement<Div> {
+    shapes.with_animation(
+        id,
+        Animation::new(PULSE)
+            .repeat()
+            .with_easing(gpui_kit::bounce(ease_in_out)),
+        |shapes, delta| shapes.opacity(1. - 0.5 * delta),
+    )
+}
 
 /// The one blur step. Nothing at this pin can animate a blur (Div has no
 /// filter style), so the step is defined and unused — the seat is kept so

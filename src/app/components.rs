@@ -3,7 +3,7 @@ use super::*;
 use super::icons::CadenceIcon;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Button;
-use gpui_kit::component::IconNamed as _;
+use gpui_kit::component::{IconNamed as _, tooltip::Tooltip};
 
 /// Shared building blocks for Cadence views.
 ///
@@ -12,6 +12,12 @@ use gpui_kit::component::IconNamed as _;
 /// the appearance resolved for the frame it is rendering.
 /// The heart's hit area, which the track list also sizes its column to.
 pub(super) const LIKED_HEART_SIZE: f32 = 36.;
+
+/// How thick the progress and volume sliders are drawn.
+pub(super) const SLIDER_TRACK_HEIGHT: f32 = 4.;
+
+/// The space on both sides of a page's contents.
+pub(super) const PAGE_PADDING: f32 = 32.;
 
 /// Focused controls handle Space through their own click action.
 pub(super) const CONTROL_KEY_CONTEXT: &str = "Control";
@@ -24,7 +30,17 @@ pub(super) fn button(palette: CadencePalette, id: impl Into<ElementId>) -> Butto
         .items_center()
         .justify_center()
         .cursor_pointer()
+        // Every control answers the press itself, not only the release.
+        .active(|style| style.opacity(0.7))
         .focus_visible(|style| style.shadow(inset_focus_ring(palette.focus_ring)))
+}
+
+/// Names an icon-only control for the pointer, as its accessible name does
+/// for a screen reader.
+fn hint(button: Button, label: SharedString) -> Button {
+    button
+        .aria_label(label.clone())
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
 }
 
 /// Filled primary controls use their foreground so the inner stroke clears the fill.
@@ -77,7 +93,6 @@ pub(super) fn search_field(
         .min_w_0()
         .h(tokens::CONTROL_SIZE)
         .flex_none()
-        .gap(px(10.))
         .child(icon(CadenceIcon::Search, 16., palette.text_muted))
         .child(
             Input::new(input)
@@ -266,8 +281,8 @@ pub(super) fn draggable_pin(row: Button, palette: CadencePalette, drag: PinDrag)
 /// A failure keeps its border in the danger color until dismissed; a
 /// confirmation keeps the neutral border and goes away on its own.
 ///
-/// The arrival is a rise and fade: the banner starts `RISE_DISTANCE` under
-/// its place, transparent, and comes up on `MEDIUM`. `generation` keys the
+/// The arrival is a drop and fade: the banner starts `EDGE_DISTANCE` above
+/// its place, transparent, and comes down on `MEDIUM`. `generation` keys the
 /// animation, so a notice replacing the one on screen starts its own
 /// entrance instead of inheriting the replaced one's progress. There is no
 /// exit animation: the banner unmounts the moment its state clears, which
@@ -325,7 +340,7 @@ pub(super) fn action_notice_banner(
                 Animation::new(MEDIUM).with_easing(smooth_out()),
                 move |banner, delta| {
                     banner
-                        .top(px(76. + RISE_DISTANCE * (1. - delta)))
+                        .top(px(76. - EDGE_DISTANCE * (1. - delta)))
                         .opacity(delta)
                 },
             ),
@@ -400,6 +415,57 @@ pub(super) fn link(
         .focus_visible(|style| style.underline().text_color(rgb(palette.text_primary)))
 }
 
+/// Opens the page behind a credited name.
+pub(super) type OpenPage = Rc<dyn Fn(&page::PageEvent, &mut Window, &mut App)>;
+
+/// Makes `link` open `target`, without also clicking the row it may sit in.
+pub(super) fn page_link(link: Button, target: page::PageEvent, open: &OpenPage) -> Button {
+    let open = open.clone();
+    link.on_click(move |_, window, cx| {
+        cx.stop_propagation();
+        open(&target, window, cx);
+    })
+}
+
+/// Who a track credits on one line, each artist Spotify has a page for a
+/// link built by `link`. A track stored with only its joined artist names
+/// credits that whole line as plain text.
+pub(super) fn artist_credits(
+    track: Option<&model::Track>,
+    link: impl Fn(usize) -> Button,
+    open: OpenPage,
+) -> Div {
+    let name = |name: &str| {
+        div()
+            .min_w_0()
+            .truncate()
+            .child(SharedString::from(name.to_owned()))
+    };
+    let line = div().flex().min_w_0();
+    let Some(track) = track else {
+        return line.child(name(""));
+    };
+    if track.artists.is_empty() {
+        return line.child(name(&track.artist));
+    }
+    track
+        .artists
+        .iter()
+        .enumerate()
+        .fold(line, |line, (index, artist)| {
+            line.when(index > 0, |line| line.child(div().flex_none().child(", ")))
+                .child(if artist.source_id.is_some() {
+                    let target = page::PageEvent::OpenArtist(artist.clone());
+                    page_link(link(index), target, &open)
+                        .min_w_0()
+                        .child(name(&artist.name))
+                        .into_any_element()
+                } else {
+                    name(&artist.name).into_any_element()
+                })
+        })
+}
+
 /// An icon-only button. The caller names the action in human words: an
 /// icon alone says nothing to a screen reader, so a call without a label
 /// does not compile.
@@ -426,9 +492,81 @@ pub(super) fn icon_button_with(
         .rounded(px(20.))
         .text_color(rgb(palette.text_primary))
         .hover(|style| style.bg(rgb(palette.control)))
-        .active(|style| style.bg(rgb(palette.control_hover)))
-        .aria_label(label.into())
+        .map(|button| hint(button, label.into()))
         .child(icon(name, size, palette.text_primary))
+}
+
+/// An icon button that stays switched on: a quiet fill and the accent say
+/// so, the way a playing track says it in its list. The label names what a
+/// click does next, so it changes with the state too.
+pub(super) fn icon_toggle(
+    palette: CadencePalette,
+    id: impl Into<ElementId>,
+    name: CadenceIcon,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> Button {
+    button(palette, id)
+        .size(tokens::CONTROL_SIZE)
+        .flex_none()
+        .rounded(px(20.))
+        .when(on, |button| button.bg(rgb(palette.selected)))
+        .hover(|style| style.bg(rgb(palette.control)))
+        .map(|button| hint(button, label.into()))
+        .child(icon(
+            name,
+            17.,
+            if on {
+                palette.link
+            } else {
+                palette.text_primary
+            },
+        ))
+}
+
+/// The drawn part of a slider: a thin track, its filled part, and a thumb
+/// that shows while the pointer is over `group` or `held` keeps it up.
+pub(super) fn slider_track(
+    palette: CadencePalette,
+    fraction: f32,
+    group: &'static str,
+    held: bool,
+) -> Div {
+    const THUMB: f32 = 12.;
+    div()
+        .relative()
+        .w_full()
+        .h(px(SLIDER_TRACK_HEIGHT))
+        .rounded(px(SLIDER_TRACK_HEIGHT / 2.))
+        .bg(rgb(palette.control_hover))
+        .child(
+            div()
+                .w(relative(fraction))
+                .h_full()
+                .rounded(px(SLIDER_TRACK_HEIGHT / 2.))
+                .bg(rgb(palette.text_primary)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(relative(fraction))
+                .ml(px(-THUMB / 2.))
+                .top(px((SLIDER_TRACK_HEIGHT - THUMB) / 2.))
+                .size(px(THUMB))
+                .rounded_full()
+                .bg(rgb(palette.text_primary))
+                .when(!held, |thumb| {
+                    thumb
+                        .invisible()
+                        .group_hover(group, |style| style.visible())
+                }),
+        )
+}
+
+/// Digits of one width, so times line up in a column and a running clock
+/// does not shift.
+pub(super) fn tabular_digits() -> gpui_kit::FontFeatures {
+    gpui_kit::FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 /// The heart that adds a track to Spotify's Liked Songs. The player bar
@@ -446,7 +584,7 @@ pub(super) fn liked_heart(
         .size(px(LIKED_HEART_SIZE))
         .flex_none()
         .rounded(px(LIKED_HEART_SIZE / 2.))
-        .aria_label(label.into())
+        .map(|button| hint(button, label.into()))
         .child(icon(
             if liked {
                 CadenceIcon::HeartFill
@@ -525,7 +663,10 @@ pub(super) fn settings_button(
 pub(super) fn privacy_policy_button(palette: CadencePalette) -> Button {
     button(palette, "privacy-policy")
         .h(tokens::CONTROL_SIZE)
+        // Only text until hovered, so the text and not the padding sits on
+        // the column's edge.
         .px(px(12.))
+        .ml(px(-12.))
         .rounded(tokens::CONTROL_RADIUS)
         .text_size(tokens::BODY_TEXT)
         .text_color(rgb(palette.text_muted))
@@ -573,12 +714,68 @@ pub(super) fn section_label(palette: CadencePalette, text: impl Into<SharedStrin
 pub(super) fn empty_state(palette: CadencePalette, text: impl Into<SharedString>) -> Div {
     div()
         .p(px(24.))
-        .rounded(px(20.))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .text_color(rgb(palette.text_muted))
+        .rounded(px(12.))
+        .bg(rgb(palette.surface_hover))
+        .text_size(px(14.))
+        // Muted text is too faint on this fill in the light theme.
+        .text_color(rgb(palette.text))
         .child(text.into())
 }
+
+/// One solid shape of a loading placeholder.
+pub(super) fn placeholder(palette: CadencePalette, width: f32, height: f32, radius: f32) -> Div {
+    div()
+        .w(px(width))
+        .h(px(height))
+        .flex_none()
+        .rounded(px(radius))
+        .bg(rgb(palette.control))
+}
+
+/// Stands in for a list of tracks or playlists while it loads, in the shape
+/// the rows will take, with or without their covers. `label` says what is
+/// loading to a screen reader.
+pub(super) fn loading_list(
+    palette: CadencePalette,
+    label: impl Into<SharedString>,
+    covers: bool,
+) -> AnyElement {
+    /// Uneven name lengths, so the shapes read as a list and not a grid.
+    const NAMES: [f32; 8] = [168., 124., 196., 148., 212., 116., 180., 140.];
+    div()
+        .id("loading-list")
+        .aria_label(label.into())
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .child(pulse(
+            div().children(NAMES.map(|name| {
+                div()
+                    .h(px(track_row::ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .when(covers, |row| {
+                        row.child(placeholder(palette, 40., 40., ARTWORK_RADIUS))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(placeholder(palette, name, 10., 5.))
+                            .child(placeholder(palette, name * 0.6, 8., 4.)),
+                    )
+            })),
+            "loading-list-pulse",
+        ))
+        .into_any_element()
+}
+
+/// Corner radii for cover art. Small on purpose: Spotify's design rules
+/// allow 4px on small covers and 8px on large ones, so the art stays whole.
+pub(super) const ARTWORK_RADIUS: f32 = 4.;
+pub(super) const LARGE_ARTWORK_RADIUS: f32 = 8.;
 
 pub(super) fn artwork(
     palette: CadencePalette,
@@ -589,31 +786,39 @@ pub(super) fn artwork(
     fallback_icon: CadenceIcon,
 ) -> gpui_kit::AnyElement {
     let frame = div()
+        .relative()
         .size(px(size))
         .flex_none()
         .rounded(px(radius))
         .overflow_hidden()
-        .bg(rgb(palette.selection))
-        .border_1()
-        .border_color(palette.media_border);
-    if let Some(url) = url {
-        frame
-            .child(
-                img(url.to_owned())
-                    .image_cache(image_cache)
-                    .size_full()
-                    .rounded(px(radius))
-                    .object_fit(gpui_kit::ObjectFit::Cover),
-            )
-            .into_any_element()
+        .bg(rgb(palette.control));
+    let contents = if let Some(url) = url {
+        frame.child(
+            img(url.to_owned())
+                .image_cache(image_cache)
+                .size_full()
+                .rounded(px(radius))
+                .object_fit(gpui_kit::ObjectFit::Cover),
+        )
     } else {
-        frame
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(fallback_icon, size * 0.3, palette.text_primary))
-            .into_any_element()
-    }
+        frame.flex().items_center().justify_center().child(icon(
+            fallback_icon,
+            size * 0.3,
+            palette.text_muted,
+        ))
+    };
+    // The edge is drawn over the image: beneath it, the frame's own fill
+    // shows through as a coloured fringe.
+    contents
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius))
+                .border_1()
+                .border_color(palette.media_border),
+        )
+        .into_any_element()
 }
 
 pub(super) fn profile_avatar(
@@ -636,12 +841,37 @@ pub(super) fn initials(name: &str) -> String {
         .to_uppercase()
 }
 
+/// The name and the quieter line under a card's cover.
+pub(super) fn card_caption(
+    palette: CadencePalette,
+    name: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+) -> Div {
+    div()
+        .w_full()
+        .child(
+            div()
+                .truncate()
+                .text_size(px(14.))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(rgb(palette.text_primary))
+                .child(name.into()),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(rgb(palette.text_muted))
+                .child(detail.into()),
+        )
+}
+
 /// The large title a page opens with.
 pub(super) fn page_title(palette: CadencePalette, title: impl Into<SharedString>) -> Div {
     div()
         .text_size(tokens::PAGE_TITLE_TEXT)
         .line_height(tokens::PAGE_TITLE_LINE_HEIGHT)
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
         .text_color(rgb(palette.text_primary))
         .child(title.into())
 }
@@ -670,13 +900,14 @@ pub(super) fn page_heading(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(7.))
+                .gap(px(4.))
                 .child(page_title(palette, title))
                 .child(page_detail(palette, detail)),
         )
 }
 
-/// The frame every page's contents sit in.
+/// The frame every page's contents sit in. It has no bottom padding: lists
+/// scroll down to the player bar instead of being cut off above it.
 pub(super) fn page(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
@@ -684,5 +915,5 @@ pub(super) fn page(id: impl Into<ElementId>) -> Stateful<Div> {
         .min_h_0()
         .flex()
         .flex_col()
-        .p(px(32.))
+        .px(px(PAGE_PADDING))
 }

@@ -60,7 +60,9 @@ impl Settings {
                                     .mt(px(16.))
                                     .p(px(4.))
                                     .rounded(tokens::CONTAINER_RADIUS)
-                                    .bg(rgb(palette.control))
+                                    .border_1()
+                                    .border_color(rgb(palette.border))
+                                    .bg(rgb(palette.canvas))
                                     .flex()
                                     .gap(px(4.))
                                     .child(self.appearance_option(
@@ -99,7 +101,7 @@ impl Settings {
                                     .rounded(px(16.))
                                     .border_1()
                                     .border_color(rgb(palette.border))
-                                    .bg(rgb(palette.surface_raised))
+                                    .bg(rgb(palette.canvas))
                                     .p(px(20.))
                                     .child(Self::switch_row(
                                         palette,
@@ -136,7 +138,7 @@ impl Settings {
                                     .rounded(px(16.))
                                     .border_1()
                                     .border_color(rgb(palette.border))
-                                    .bg(rgb(palette.surface_raised))
+                                    .bg(rgb(palette.canvas))
                                     .p(px(20.))
                                     .child(
                                         div()
@@ -149,11 +151,11 @@ impl Settings {
                                                     .min_w_0()
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.))
+                                                            .text_size(px(14.))
                                                             .font_weight(
                                                                 gpui_kit::FontWeight::MEDIUM,
                                                             )
-                                                            .text_color(rgb(palette.text))
+                                                            .text_color(rgb(palette.text_primary))
                                                             .child(if environment_configuration {
                                                                 "Configured by SPOTIFY_CLIENT_ID"
                                                             } else {
@@ -164,8 +166,8 @@ impl Settings {
                                                         components::button(palette,
                                                             "settings-open-spotify-dashboard",
                                                         )
-                                                            .mt(px(6.))
-                                                            .text_size(px(14.))
+                                                            .mt(px(4.))
+                                                            .text_size(px(13.))
                                                             .text_color(rgb(palette.link))
                                                             .underline()
                                                             .gap(px(5.))
@@ -255,14 +257,14 @@ impl Settings {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(14.))
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(rgb(palette.text))
+                            .text_color(rgb(palette.text_primary))
                             .child(title),
                     )
                     .child(
                         div()
-                            .mt(px(6.))
+                            .mt(px(2.))
                             .text_size(px(13.))
                             .line_height(relative(1.45))
                             .text_color(rgb(palette.text_muted))
@@ -314,25 +316,24 @@ impl Settings {
     ) -> gpui_kit::base::Button {
         let palette = appearance::Appearance::palette(cx);
         let selected = appearance::Appearance::preference(cx) == preference;
+        let color = if selected {
+            palette.text_primary
+        } else {
+            palette.text
+        };
         components::button(palette, id)
-            .h(px(44.))
+            .h(px(40.))
             .flex_1()
             .gap(px(8.))
             .rounded(tokens::CONTROL_RADIUS)
-            .bg(if selected {
-                rgb(palette.selection)
-            } else {
-                rgb(palette.control)
-            })
+            .when(selected, |option| option.bg(rgb(palette.selected)))
             .text_size(px(14.))
-            .font_weight(if selected {
-                gpui_kit::FontWeight::SEMIBOLD
-            } else {
-                gpui_kit::FontWeight::MEDIUM
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .text_color(rgb(color))
+            .when(!selected, |option| {
+                option.hover(|style| style.bg(rgb(palette.surface_hover)))
             })
-            .text_color(rgb(palette.text_primary))
-            .hover(|style| style.bg(rgb(palette.control_hover)))
-            .child(components::icon(icon, 15., palette.text_primary))
+            .child(components::icon(icon, 15., color))
             .child(label)
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(SettingsEvent::SetTheme(preference));

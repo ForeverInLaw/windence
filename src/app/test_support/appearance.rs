@@ -1,5 +1,7 @@
 use super::interactions::Fixture;
-use crate::app::{appearance::Appearance, assets, services, windows};
+use crate::app::{
+    appearance::Appearance, assets, components::SLIDER_TRACK_HEIGHT, services, windows,
+};
 use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -275,21 +277,21 @@ fn client_id_editor_keeps_the_same_focus_frame_as_search() {
 #[test]
 fn keyboard_focus_does_not_shrink_the_painted_slider_tracks() {
     let (mut fixture, frame) = fixture(ThemePreference::Dark, false);
-    for (id, height) in [("progress-slider", 5.), ("volume-slider", 4.)] {
+    for id in ["progress-slider", "volume-slider"] {
         let before = fixture.update(|window, _| window.find(id).bounds());
         fixture.tab_to(id);
         observe(&mut fixture);
         fixture.update(|window, cx| {
             assert_eq!(window.find(id).bounds(), before);
             let bounds = before.scale(window.scale_factor());
-            let background = rgb(Appearance::palette(cx).surface_raised).into();
+            let background = rgb(Appearance::palette(cx).control_hover).into();
             let frame = frame.borrow();
             let track = frame
                 .quads
                 .iter()
                 .find(|quad| {
                     quad.background.as_solid() == Some(background)
-                        && quad.bounds.size.height.0 == height * window.scale_factor()
+                        && quad.bounds.size.height.0 == SLIDER_TRACK_HEIGHT * window.scale_factor()
                         && bounds.contains(&quad.bounds.center())
                 })
                 .expect("the slider paints its thin track");

@@ -644,7 +644,7 @@ impl Render for PlaylistPage {
         } else if loaded {
             components::empty_state(palette, "No tracks in this playlist").into_any_element()
         } else {
-            components::empty_state(palette, "Loading playlist…").into_any_element()
+            components::loading_list(palette, "Loading playlist…", true)
         };
         components::page("playlist-page")
             .pt(px(8.))
@@ -655,9 +655,9 @@ impl Render for PlaylistPage {
                         &self.image_cache,
                         artwork_url.as_deref(),
                         176.,
-                        28.,
+                        components::LARGE_ARTWORK_RADIUS,
                         if is_dj {
-                            CadenceIcon::Bot
+                            CadenceIcon::Headphones
                         } else {
                             CadenceIcon::ListMusic
                         },
@@ -702,7 +702,7 @@ impl Render for PlaylistPage {
                                         // so the playlist appears on every
                                         // device.
                                         actions.child(
-                                            components::icon_button(
+                                            components::icon_toggle(
                                                 palette,
                                                 "playlist-save",
                                                 if saved {
@@ -715,12 +715,8 @@ impl Render for PlaylistPage {
                                                 } else {
                                                     "Add to Your Library"
                                                 },
+                                                saved,
                                             )
-                                            .bg(rgb(if saved {
-                                                palette.selection
-                                            } else {
-                                                palette.control
-                                            }))
                                             .on_click(
                                                 cx.listener(move |this, _, _, cx| {
                                                     this.toggle_saved(saved, cx);
@@ -734,7 +730,7 @@ impl Render for PlaylistPage {
                                         // the account: what it does here it
                                         // does on every device.
                                         actions.child(
-                                            components::icon_button(
+                                            components::icon_toggle(
                                                 palette,
                                                 "playlist-pin",
                                                 if pinned {
@@ -743,12 +739,8 @@ impl Render for PlaylistPage {
                                                     CadenceIcon::Pin
                                                 },
                                                 if pinned { "Unpin playlist" } else { "Pin" },
+                                                pinned,
                                             )
-                                            .bg(rgb(if pinned {
-                                                palette.selection
-                                            } else {
-                                                palette.control
-                                            }))
                                             .on_click(
                                                 cx.listener(move |this, _, _, cx| {
                                                     this.toggle_pin(pinned, cx);

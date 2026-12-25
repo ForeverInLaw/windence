@@ -101,7 +101,7 @@ impl LibrarySection {
         match self {
             Self::LikedSongs => components::revalidating_detail(
                 if library.loaded() {
-                    format!("{track_count} tracks loaded from Spotify")
+                    format!("{track_count} tracks")
                 } else {
                     "Liked on Spotify".to_owned()
                 },
@@ -205,13 +205,10 @@ impl Render for LibraryTracksPage {
                 (slots.heading, slots.row)
             })
             .unwrap_or_default();
-        let content = if tracks.is_empty() {
-            let message = if loaded {
-                section.empty_message()
-            } else {
-                section.loading_message()
-            };
-            components::empty_state(palette, message).into_any_element()
+        let content = if tracks.is_empty() && !loaded {
+            components::loading_list(palette, section.loading_message(), true)
+        } else if tracks.is_empty() {
+            components::empty_state(palette, section.empty_message()).into_any_element()
         } else {
             self.tracks.update(cx, |list, cx| {
                 list.show(
@@ -322,24 +319,20 @@ impl PlaylistsPage {
             available
                 .into_iter()
                 .fold(
-                    components::menu_surface(palette)
-                        .w(px(180.))
-                        .on_mouse_up_out(
-                            gpui_kit::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.close_menus(cx)),
-                        )
-                        .on_mouse_down(
-                            gpui_kit::MouseButton::Left,
-                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                        )
-                        .with_animation(
-                            "sort-menu-open",
-                            Animation::new(QUICK).with_easing(smooth_out()),
-                            move |menu, delta| {
-                                menu.opacity(SCALE_STEP + (1. - SCALE_STEP) * delta)
-                                    .top(px(MENU_OPEN_INSET * (1. - delta)))
-                            },
-                        ),
+                    menu_entrance(
+                        components::menu_surface(palette)
+                            .w(px(180.))
+                            .on_mouse_up_out(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.close_menus(cx)),
+                            )
+                            .on_mouse_down(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                            ),
+                        "sort-menu-open",
+                        0.,
+                    ),
                     |menu, mode| {
                         menu.child(
                             components::text_menu_item(
@@ -352,7 +345,7 @@ impl PlaylistsPage {
                             )
                             .when(mode == active, |item| {
                                 item.text_color(rgb(palette.text_primary))
-                                    .bg(rgb(palette.selection))
+                                    .bg(rgb(palette.selected))
                             })
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -410,13 +403,10 @@ impl Render for PlaylistsPage {
                 .id("playlist-library-no-results")
                 .test_support()
                 .into_any_element()
+        } else if rows.is_empty() && !loaded {
+            components::loading_list(palette, "Loading playlists…", true)
         } else if rows.is_empty() {
-            let message = if loaded {
-                "No playlists yet"
-            } else {
-                "Loading playlists…"
-            };
-            components::empty_state(palette, message).into_any_element()
+            components::empty_state(palette, "No playlists yet").into_any_element()
         } else {
             self.playlists.update(cx, |list, cx| {
                 list.show(("spotify-playlists", self.search_generation), rows, cx)

@@ -1,6 +1,6 @@
 use super::*;
 
-use gpui_kit::{ScrollStrategy, TestSupportExt as _, UniformListScrollHandle};
+use gpui_kit::{ClickEvent, ScrollStrategy, TestSupportExt as _, UniformListScrollHandle};
 use page::PageEvent;
 
 pub(super) enum PlaylistListEvent {
@@ -246,6 +246,12 @@ impl TrackList {
         cx.notify();
     }
 
+    /// Whether every row belongs to the album the page is about, which makes
+    /// a cover and an album name in each of them noise.
+    fn shows_one_album(&self) -> bool {
+        self.current_album_id.is_some()
+    }
+
     /// Suppresses the "Go to album" entry for the album the page is showing.
     pub(super) fn set_current_album_id(
         &mut self,
@@ -280,7 +286,13 @@ impl TrackList {
             return div().into_any_element();
         };
         let palette = appearance::Appearance::palette(cx);
-        let is_current_track = self.player.read(cx).is_current_track(&entry.track);
+        let player = self.player.read(cx);
+        let is_current_track = player.is_current_track(&entry.track);
+        let playback = match (is_current_track, player.playing()) {
+            (false, _) => track_row::RowPlayback::Idle,
+            (true, true) => track_row::RowPlayback::Playing,
+            (true, false) => track_row::RowPlayback::Paused,
+        };
         let liked = self.library.read(cx).is_liked(&entry.track);
         let menu_key = format!("{}:{index}", entry.track.source_id);
         let menu_open = self.menu_open.as_deref() == Some(menu_key.as_str());
@@ -296,7 +308,9 @@ impl TrackList {
             self.image_cache.clone(),
             columns,
         )
-        .current(is_current_track)
+        .playback(playback)
+        .artwork(!self.shows_one_album())
+        .on_open(cx.listener(|_, event: &PageEvent, _, cx| cx.emit(event.clone())))
         .liked(liked)
         .menu(menu_open, menu)
         .on_liked(cx.listener(move |this, _, _, cx| {
@@ -309,7 +323,15 @@ impl TrackList {
             cx.notify();
         }));
         if !self.context.id.as_deref().is_some_and(dj::row_play_hidden) {
-            row = row.on_play(cx.listener(move |this, _, _, cx| this.play_from(index, cx)));
+            row = row.on_play(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if !is_current_track {
+                    this.play_from(index, cx);
+                } else if event.click_count() == 1 {
+                    // The second half of a double click lands on the track
+                    // the first half started, and must not pause it.
+                    this.player.update(cx, |player, cx| player.toggle(cx));
+                }
+            }));
         }
         if let Some(added_at) = entry.added_at {
             row = row.added_label(track_row::format_added_at(chrono::Utc::now(), added_at));
@@ -364,11 +386,9 @@ impl TrackList {
                 .border_color(rgb(palette.border))
         };
 
-        // The menu grows from its row's actions button: the same fade and
-        // start-inset entrance as the account menu, keyed per row so each
-        // open starts at zero. The anchor carries the position; the
-        // animation carries the grow.
-        components::menu_surface(palette)
+        // The anchor carries the position; the entrance is keyed per row so
+        // each open starts at zero.
+        let menu = components::menu_surface(palette)
             .on_mouse_up_out(
                 gpui_kit::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close_menu(cx)),
@@ -376,15 +396,8 @@ impl TrackList {
             .on_mouse_down(
                 gpui_kit::MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
-            )
-            .with_animation(
-                ("track-menu-open", index),
-                Animation::new(QUICK).with_easing(smooth_out()),
-                move |menu, delta| {
-                    menu.opacity(SCALE_STEP + (1. - SCALE_STEP) * delta)
-                        .top(px(MENU_OPEN_INSET * (1. - delta)))
-                },
-            )
+            );
+        menu_entrance(menu, ("track-menu-open", index), 0.)
             .child(
                 components::text_menu_item(palette, ("track-menu-play", index), "Play now")
                     .disabled(is_current_track)
@@ -494,6 +507,7 @@ impl Render for TrackList {
         // A context without dates never shows the column, however wide the
         // window: albums and search results have nothing to put in it.
         columns.date_added &= self.context.id.is_some();
+        columns.album &= !self.shows_one_album();
         let sortable = self.context.id.is_some();
         // A list whose context does not sort renders inert labels even if a
         // stale sort survived in memory; the two never combine.
@@ -527,7 +541,7 @@ impl Render for TrackList {
             })
             .flex()
             .flex_col()
-            .rounded(px(track_row::LIST_CORNER_RADIUS))
+            .mx(px(-track_row::ROW_PADDING))
             .overflow_hidden()
             .on_scroll_wheel(cx.listener(|this, _, _, cx| {
                 if this.has_more && !this.paging_busy && !this.more_requested {
@@ -535,8 +549,6 @@ impl Render for TrackList {
                     cx.notify();
                 }
             }))
-            .border_1()
-            .border_color(rgb(palette.border))
             .child(track_row::track_list_header(
                 palette,
                 columns,
@@ -546,8 +558,8 @@ impl Render for TrackList {
             .when(self.visible.is_empty(), |list| {
                 list.child(
                     components::empty_state(palette, "No tracks match your search")
-                        .border_0()
-                        .rounded(px(0.))
+                        .mt(px(12.))
+                        .mx(px(track_row::ROW_PADDING))
                         .id("track-list-no-results")
                         .test_support()
                         .aria_label("No tracks match your search"),
@@ -634,13 +646,11 @@ impl PlaylistList {
         // draggable there as they are in the sidebar: one library, one
         // hand-made order.
         let drag = self.pin_drag(&row, cx);
-        let edges = track_row::RowEdges::of(index, self.rows.len());
         match row {
             library_index::LibraryRow::Playlist { playlist, depth } => {
                 let selected = playlist.clone();
                 track_row::PlaylistRow::new(
                     index,
-                    edges,
                     playlist,
                     depth,
                     palette,
@@ -658,7 +668,7 @@ impl PlaylistList {
                 depth,
                 children,
                 expanded,
-            } => track_row::FolderRow::new(index, edges, name, children, depth, expanded, palette)
+            } => track_row::FolderRow::new(index, name, children, depth, expanded, palette)
                 .when(!self.library.read(cx).filtering(), |row| {
                     row.on_toggle(cx.listener(move |this, _, _, cx| {
                         let uri = uri.clone();
@@ -704,10 +714,8 @@ impl Render for PlaylistList {
             .min_h_0()
             .flex()
             .flex_col()
-            .rounded(px(track_row::LIST_CORNER_RADIUS))
+            .mx(px(-track_row::ROW_PADDING))
             .overflow_hidden()
-            .border_1()
-            .border_color(rgb(palette.border))
             .child(
                 uniform_list(
                     self.id

@@ -14,21 +14,18 @@ const ACTIONS_COLUMN_WIDTH: f32 = 36.;
 const DATE_ADDED_COLUMN_WIDTH: f32 = 110.;
 /// Album names truncate within this column instead of taking half the table.
 const ALBUM_COLUMN_MAX_WIDTH: f32 = 320.;
-/// The corner radius a track list is cut to. The header carries it on its
-/// own top corners as well: clipping is rectangular, so a square header
-/// would paint into the rounded corners it sits inside.
-pub(super) const LIST_CORNER_RADIUS: f32 = 20.;
-/// What a track list is built from, top to bottom: its frame's border,
-/// the column header, and one row per track.
-const LIST_BORDER_WIDTH: f32 = 1.;
-const HEADER_HEIGHT: f32 = 40.;
-const ROW_HEIGHT: f32 = 64.;
+/// The space inside a row's ends. Lists reach this far past the page's own
+/// padding, so rows' contents line up with the heading above them while
+/// their hover fill has room around it.
+pub(super) const ROW_PADDING: f32 = 12.;
+const ROW_RADIUS: f32 = 8.;
+const HEADER_HEIGHT: f32 = 36.;
+pub(super) const ROW_HEIGHT: f32 = 56.;
 
 /// How tall a track list is with `rows` rows in it. A list caps its height
-/// here, so a short one ends where its last row does instead of drawing
-/// its bottom border under a stretch of empty space.
+/// here, so a short one ends where its last row does.
 pub(super) fn list_height(rows: usize) -> f32 {
-    2. * LIST_BORDER_WIDTH + HEADER_HEIGHT + rows as f32 * ROW_HEIGHT
+    HEADER_HEIGHT + rows as f32 * ROW_HEIGHT
 }
 
 /// What a header click does. One handler per sortable column; a missing
@@ -109,13 +106,13 @@ pub(super) fn track_list_header(
     div()
         .h(px(HEADER_HEIGHT))
         .flex_none()
-        .px(px(12.))
+        .px(px(ROW_PADDING))
         .flex()
         .items_center()
-        .rounded_t(px(LIST_CORNER_RADIUS))
-        .bg(rgb(palette.canvas))
-        .text_size(px(11.))
-        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .text_size(px(12.))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
         .text_color(rgb(palette.text_muted))
         .child(div().w(px(INDEX_COLUMN_WIDTH)).flex_none().child("#"))
         .child(
@@ -201,6 +198,14 @@ fn ellipsized_line(text_size: f32) -> Div {
 
 pub(super) type RowCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// What the player is doing with a row's track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowPlayback {
+    Idle,
+    Playing,
+    Paused,
+}
+
 /// One track in a list.
 ///
 /// Stateless: the list that shows it decides whether it is current, liked
@@ -218,12 +223,16 @@ pub(super) struct TrackRow {
     columns: TrackTableColumns,
     /// The preformatted "3 weeks ago" label, when the context dates tracks.
     added_label: Option<SharedString>,
-    current: bool,
+    playback: RowPlayback,
+    /// Whether the row shows its cover. A page that already shows the one
+    /// cover all its rows share leaves it out.
+    artwork: bool,
     liked: bool,
     menu_open: bool,
     /// Rendered beside the actions button while the menu is open.
     menu: Option<AnyElement>,
     on_play: Option<RowCallback>,
+    on_open: Option<components::OpenPage>,
     on_liked: Option<RowCallback>,
     on_toggle_menu: Option<RowCallback>,
 }
@@ -245,11 +254,13 @@ impl TrackRow {
             image_cache,
             columns,
             added_label: None,
-            current: false,
+            playback: RowPlayback::Idle,
+            artwork: true,
             liked: false,
             menu_open: false,
             menu: None,
             on_play: None,
+            on_open: None,
             on_liked: None,
             on_toggle_menu: None,
         }
@@ -260,10 +271,22 @@ impl TrackRow {
         self
     }
 
-    /// Marks the row as the track currently playing, which also stops it
-    /// responding to clicks.
-    pub(super) fn current(mut self, current: bool) -> Self {
-        self.current = current;
+    pub(super) fn playback(mut self, playback: RowPlayback) -> Self {
+        self.playback = playback;
+        self
+    }
+
+    pub(super) fn artwork(mut self, artwork: bool) -> Self {
+        self.artwork = artwork;
+        self
+    }
+
+    /// Turns the artists and the album into links that raise their page.
+    pub(super) fn on_open(
+        mut self,
+        handler: impl Fn(&page::PageEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open = Some(Rc::new(handler));
         self
     }
 
@@ -317,29 +340,88 @@ impl RenderOnce for TrackRow {
             row_focus.contains_focused(window, cx) && window.last_input_was_keyboard();
         let row_group: SharedString =
             format!("spotify-track-row:{}:{index}", self.track.source_id).into();
+        let current = self.playback != RowPlayback::Idle;
+        let playable = self.on_play.is_some();
+        // The playing row's fill is a step lighter, so its quiet text is a
+        // step stronger.
+        let album = self
+            .track
+            .album_ref
+            .clone()
+            .filter(|album| album.source_id.is_some());
+        // For the pointer only. The row menu opens the same pages from the
+        // keyboard, and three stops per row would bury the rest of the page.
+        let row_link = |id: ElementId| components::link(palette, id, window).tab_stop(false);
+        let detail_color = rgb(if current {
+            palette.text
+        } else {
+            palette.text_muted
+        });
         components::button(palette, ("spotify-track", index))
             .track_focus(&row_focus)
             .group(row_group.clone())
             .w_full()
             .h(px(ROW_HEIGHT))
-            .px(px(12.))
-            .rounded(px(0.))
+            .px(px(ROW_PADDING))
+            .rounded(px(ROW_RADIUS))
             .justify_start()
-            .border_t_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(if self.current {
-                palette.selection
-            } else {
-                palette.surface
-            }))
-            .hover(|style| style.bg(rgb(palette.surface_hover)))
+            // A press on the heart or the menu button inside would dim the
+            // whole row along with it.
+            .active(|style| style)
+            .when(!playable, |row| row.cursor_default())
+            .when(current, |row| row.bg(rgb(palette.selected)))
+            .when(!current, |row| {
+                row.hover(|style| style.bg(rgb(palette.surface_hover)))
+            })
             .child(
+                // The number says where the track sits, or the speaker that
+                // it is sounding. Under the pointer either gives way to what
+                // a click on the row does.
                 div()
+                    .relative()
                     .w(px(INDEX_COLUMN_WIDTH))
                     .flex_none()
                     .text_size(px(13.))
-                    .text_color(rgb(palette.text_muted))
-                    .child(self.default_position.to_string()),
+                    .font_features(components::tabular_digits())
+                    .text_color(rgb(if current {
+                        palette.link
+                    } else {
+                        palette.text_muted
+                    }))
+                    .child(
+                        div()
+                            .when(playable, |number| {
+                                number.group_hover(row_group.clone(), |style| style.invisible())
+                            })
+                            .map(|cell| match self.playback {
+                                RowPlayback::Playing => cell.child(components::icon(
+                                    CadenceIcon::Volume2,
+                                    15.,
+                                    palette.link,
+                                )),
+                                _ => cell.child(self.default_position.to_string()),
+                            }),
+                    )
+                    .when(playable, |cell| {
+                        cell.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .invisible()
+                                .group_hover(row_group.clone(), |style| style.visible())
+                                .child(components::icon(
+                                    if self.playback == RowPlayback::Playing {
+                                        CadenceIcon::Pause
+                                    } else {
+                                        CadenceIcon::Play
+                                    },
+                                    13.,
+                                    palette.text_primary,
+                                )),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -348,15 +430,17 @@ impl RenderOnce for TrackRow {
                     .pr(px(COLUMN_GUTTER))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .child(components::artwork(
-                        palette,
-                        &self.image_cache,
-                        self.track.artwork_url.as_deref(),
-                        40.,
-                        8.,
-                        CadenceIcon::Music,
-                    ))
+                    .gap(px(12.))
+                    .when(self.artwork, |title| {
+                        title.child(components::artwork(
+                            palette,
+                            &self.image_cache,
+                            self.track.artwork_url.as_deref(),
+                            40.,
+                            components::ARTWORK_RADIUS,
+                            CadenceIcon::Music,
+                        ))
+                    })
                     .child(
                         // Cross-axis stretch (the default) hands each line a
                         // definite width, which text layout needs to ellipsize
@@ -367,15 +451,31 @@ impl RenderOnce for TrackRow {
                             .flex()
                             .flex_col()
                             .child(
-                                ellipsized_line(13.)
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(palette.text_primary))
+                                ellipsized_line(14.)
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(rgb(if current {
+                                        palette.link
+                                    } else {
+                                        palette.text_primary
+                                    }))
                                     .child(self.track.title.clone()),
                             )
                             .child(
-                                ellipsized_line(12.)
-                                    .text_color(rgb(palette.text_muted))
-                                    .child(self.track.artist.clone()),
+                                match self.on_open.clone() {
+                                    Some(open) => components::artist_credits(
+                                        Some(&self.track),
+                                        |artist| {
+                                            row_link(ElementId::from((
+                                                ElementId::from(("track-artist", index)),
+                                                SharedString::from(artist.to_string()),
+                                            )))
+                                        },
+                                        open,
+                                    )
+                                    .text_size(px(13.)),
+                                    None => ellipsized_line(13.).child(self.track.artist.clone()),
+                                }
+                                .text_color(detail_color),
                             ),
                     ),
             )
@@ -387,11 +487,22 @@ impl RenderOnce for TrackRow {
                         .flex()
                         .flex_col()
                         .overflow_hidden()
-                        .child(
-                            ellipsized_line(13.)
-                                .text_color(rgb(palette.text))
-                                .child(self.track.album.clone()),
-                        ),
+                        .items_start()
+                        .text_color(detail_color)
+                        .child({
+                            let name = ellipsized_line(13.).child(self.track.album.clone());
+                            match self.on_open.as_ref().zip(album) {
+                                Some((open, album)) => components::page_link(
+                                    row_link(("track-album-link", index).into()),
+                                    page::PageEvent::OpenAlbum(album),
+                                    open,
+                                )
+                                .max_w_full()
+                                .child(name)
+                                .into_any_element(),
+                                None => name.into_any_element(),
+                            }
+                        }),
                 )
             })
             .when(self.columns.date_added, |row| {
@@ -402,7 +513,7 @@ impl RenderOnce for TrackRow {
                         .w(px(DATE_ADDED_COLUMN_WIDTH))
                         .flex_none()
                         .text_size(px(13.))
-                        .text_color(rgb(palette.text_muted));
+                        .text_color(detail_color);
                     match self.added_label.clone() {
                         Some(label) => date.child(label),
                         None => date,
@@ -444,7 +555,8 @@ impl RenderOnce for TrackRow {
                     .justify_end()
                     .pr(px(8.))
                     .text_size(px(13.))
-                    .text_color(rgb(palette.text_muted))
+                    .font_features(components::tabular_digits())
+                    .text_color(detail_color)
                     .child(format_duration(self.track.duration_ms)),
             )
             .child(
@@ -458,7 +570,6 @@ impl RenderOnce for TrackRow {
                             .size(px(ACTIONS_COLUMN_WIDTH))
                             .rounded(px(18.))
                             .hover(|style| style.bg(rgb(palette.control)))
-                            .active(|style| style.bg(rgb(palette.control_hover)))
                             .when(self.menu_open, |button| button.bg(rgb(palette.control)))
                             .when(!self.menu_open && !keyboard_within, |button| {
                                 // Same story as the heart's reveal: the
@@ -492,9 +603,7 @@ impl RenderOnce for TrackRow {
                         ))
                     }),
             )
-            .when_some(self.on_play.filter(|_| !self.current), |row, handler| {
-                row.on_click(handler)
-            })
+            .when_some(self.on_play, |row, handler| row.on_click(handler))
     }
 }
 
@@ -503,52 +612,25 @@ const FOLDER_INDENT: f32 = 22.;
 
 /// The left padding a row at `depth` starts its contents at.
 fn row_indent(depth: usize) -> f32 {
-    12. + depth as f32 * FOLDER_INDENT
+    ROW_PADDING + depth as f32 * FOLDER_INDENT
 }
 
-/// The shell both playlist-list rows share: one tall clickable band, ruled
-/// off from the row above and indented by the folders it sits inside.
+/// The shell both playlist-list rows share: one tall clickable band,
+/// indented by the folders it sits inside.
 fn library_row(
     palette: CadencePalette,
     id: impl Into<ElementId>,
     depth: usize,
-    edges: RowEdges,
 ) -> gpui_kit::base::Button {
     components::button(palette, id)
         .w_full()
-        .h(px(76.))
-        .pr(px(12.))
+        .h(px(64.))
+        .pr(px(ROW_PADDING))
         .pl(px(row_indent(depth)))
         .justify_start()
         .gap(px(14.))
-        .rounded(px(0.))
-        // The rows at either end sit in the frame's rounded corners, and
-        // clipping is rectangular: without the radius their hover fill
-        // paints into them. The first needs no rule above it either — the
-        // frame's own border already draws that line.
-        .when(edges.first, |row| row.rounded_t(px(LIST_CORNER_RADIUS)))
-        .when(edges.last, |row| row.rounded_b(px(LIST_CORNER_RADIUS)))
-        .when(!edges.first, |row| {
-            row.border_t_1().border_color(rgb(palette.border))
-        })
+        .rounded(px(ROW_RADIUS))
         .hover(|style| style.bg(rgb(palette.surface_hover)))
-}
-
-/// Where a row sits in the list it is drawn in, which is what says whether
-/// it has to carry the frame's rounded corners.
-#[derive(Clone, Copy)]
-pub(super) struct RowEdges {
-    first: bool,
-    last: bool,
-}
-
-impl RowEdges {
-    pub(super) fn of(index: usize, count: usize) -> Self {
-        Self {
-            first: index == 0,
-            last: index + 1 == count,
-        }
-    }
 }
 
 /// The mark a row carries when the account has it pinned, so the list says
@@ -567,9 +649,6 @@ fn pin_marker(palette: CadencePalette, pinned: bool) -> Option<Div> {
 #[derive(IntoElement)]
 pub(super) struct PlaylistRow {
     index: usize,
-    /// Whether the row sits at either end of the list, which is what makes
-    /// it carry the frame's rounded corners.
-    edges: RowEdges,
     playlist: model::Playlist,
     /// How many folders the row sits inside, which is what indents it.
     depth: usize,
@@ -583,7 +662,6 @@ pub(super) struct PlaylistRow {
 impl PlaylistRow {
     pub(super) fn new(
         index: usize,
-        edges: RowEdges,
         playlist: model::Playlist,
         depth: usize,
         palette: CadencePalette,
@@ -591,7 +669,6 @@ impl PlaylistRow {
     ) -> Self {
         Self {
             index,
-            edges,
             playlist,
             depth,
             palette,
@@ -627,45 +704,40 @@ impl RenderOnce for PlaylistRow {
         // A pin is the only thing that makes a row draggable, so it is also
         // what says the row is pinned.
         let pinned = self.drag.is_some();
-        library_row(
-            palette,
-            ("spotify-playlist", self.index),
-            self.depth,
-            self.edges,
-        )
-        .child(components::artwork(
-            palette,
-            &self.image_cache,
-            self.playlist.artwork_url.as_deref(),
-            48.,
-            10.,
-            CadenceIcon::ListMusic,
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text_primary))
-                        .child(self.playlist.name.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(palette.text_muted))
-                        .child(detail),
-                ),
-        )
-        .child(div().flex_1())
-        .children(pin_marker(palette, pinned))
-        .when_some(self.on_open, |row, handler| row.on_click(handler))
-        .when_some(self.drag, |row, drag| {
-            components::draggable_pin(row, palette, drag)
-        })
+        library_row(palette, ("spotify-playlist", self.index), self.depth)
+            .child(components::artwork(
+                palette,
+                &self.image_cache,
+                self.playlist.artwork_url.as_deref(),
+                48.,
+                components::ARTWORK_RADIUS,
+                CadenceIcon::ListMusic,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(palette.text_primary))
+                            .child(self.playlist.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(palette.text_muted))
+                            .child(detail),
+                    ),
+            )
+            .child(div().flex_1())
+            .children(pin_marker(palette, pinned))
+            .when_some(self.on_open, |row, handler| row.on_click(handler))
+            .when_some(self.drag, |row, drag| {
+                components::draggable_pin(row, palette, drag)
+            })
     }
 }
 
@@ -674,8 +746,6 @@ impl RenderOnce for PlaylistRow {
 #[derive(IntoElement)]
 pub(super) struct FolderRow {
     index: usize,
-    /// Whether the row sits at either end of the list, as on `PlaylistRow`.
-    edges: RowEdges,
     name: String,
     /// How many entries the folder holds directly.
     children: usize,
@@ -691,7 +761,6 @@ pub(super) struct FolderRow {
 impl FolderRow {
     pub(super) fn new(
         index: usize,
-        edges: RowEdges,
         name: String,
         children: usize,
         depth: usize,
@@ -700,7 +769,6 @@ impl FolderRow {
     ) -> Self {
         Self {
             index,
-            edges,
             name,
             children,
             depth,
@@ -738,68 +806,63 @@ impl RenderOnce for FolderRow {
         // A folder with no toggle is held open by a search: it says so by
         // offering nothing to click.
         let held_open = self.on_toggle.is_none();
-        library_row(
-            palette,
-            ("playlist-folder", self.index),
-            self.depth,
-            self.edges,
-        )
-        .child(
-            div()
-                .size(px(48.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(10.))
-                .bg(rgb(palette.control))
-                .child(components::icon(
+        library_row(palette, ("playlist-folder", self.index), self.depth)
+            .child(
+                div()
+                    .size(px(48.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(components::ARTWORK_RADIUS))
+                    .bg(rgb(palette.control))
+                    .child(components::icon(
+                        if self.expanded {
+                            CadenceIcon::FolderOpen
+                        } else {
+                            CadenceIcon::Folder
+                        },
+                        22.,
+                        palette.text_muted,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(palette.text_primary))
+                            .child(self.name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(palette.text_muted))
+                            .child(detail),
+                    ),
+            )
+            .child(div().flex_1())
+            .children(pin_marker(palette, pinned))
+            .when(!held_open, |row| {
+                row.child(components::icon(
                     if self.expanded {
-                        CadenceIcon::FolderOpen
+                        CadenceIcon::ChevronDown
                     } else {
-                        CadenceIcon::Folder
+                        CadenceIcon::ChevronRight
                     },
-                    22.,
+                    17.,
                     palette.text_muted,
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text_primary))
-                        .child(self.name),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(palette.text_muted))
-                        .child(detail),
-                ),
-        )
-        .child(div().flex_1())
-        .children(pin_marker(palette, pinned))
-        .when(!held_open, |row| {
-            row.child(components::icon(
-                if self.expanded {
-                    CadenceIcon::ChevronDown
-                } else {
-                    CadenceIcon::ChevronRight
-                },
-                17.,
-                palette.text_muted,
-            ))
-        })
-        .when(held_open, |row| row.disabled(true).cursor_default())
-        .when_some(self.on_toggle, |row, handler| row.on_click(handler))
-        .when_some(self.drag, |row, drag| {
-            components::draggable_pin(row, palette, drag)
-        })
+                ))
+            })
+            .when(held_open, |row| row.disabled(true).cursor_default())
+            .when_some(self.on_toggle, |row, handler| row.on_click(handler))
+            .when_some(self.drag, |row, drag| {
+                components::draggable_pin(row, palette, drag)
+            })
     }
 }
 
@@ -846,9 +909,9 @@ mod tests {
     }
 
     #[test]
-    fn list_height_covers_the_header_the_rows_and_the_frame() {
-        assert_eq!(list_height(0), 42.);
-        assert_eq!(list_height(3), 234.);
+    fn list_height_covers_the_header_and_the_rows() {
+        assert_eq!(list_height(0), 36.);
+        assert_eq!(list_height(3), 204.);
     }
 
     #[test]

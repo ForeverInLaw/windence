@@ -39,21 +39,6 @@ fn playing_album(track: Option<&model::Track>) -> Option<model::AlbumRef> {
         .filter(|album| album.source_id.is_some())
 }
 
-/// Who the bar credits, one entry per artist. A track stored with only its
-/// joined artist names credits that whole line as a single plain entry.
-fn artist_credits(track: Option<&model::Track>) -> Vec<model::ArtistRef> {
-    let plain = |name: &str| model::ArtistRef {
-        name: name.to_owned(),
-        source_id: None,
-        spotify_uri: None,
-    };
-    match track {
-        Some(track) if !track.artists.is_empty() => track.artists.clone(),
-        Some(track) => vec![plain(&track.artist)],
-        None => vec![plain("")],
-    }
-}
-
 impl PlayerBar {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
@@ -109,6 +94,9 @@ impl PlayerBar {
             .h(px(20.))
             .w(px(slider_width))
             .flex_none()
+            .flex()
+            .items_center()
+            .group("progress-slider")
             .cursor_pointer()
             .rounded(px(6.))
             .focus_visible(|style| style.shadow(components::inset_focus_ring(palette.focus_ring)))
@@ -170,28 +158,18 @@ impl PlayerBar {
                 }),
             )
             .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(5.))
-                    .rounded(px(3.))
-                    .bg(rgb(palette.surface_raised))
-                    .child({
-                        let bounds = self.scrubber.bounds.clone();
-                        gpui_kit::canvas(
-                            move |measured, _, _| bounds.set(measured),
-                            |_, _, _, _| {},
-                        )
+                components::slider_track(
+                    palette,
+                    progress,
+                    "progress-slider",
+                    self.scrubber.active(),
+                )
+                .child({
+                    let bounds = self.scrubber.bounds.clone();
+                    gpui_kit::canvas(move |measured, _, _| bounds.set(measured), |_, _, _, _| {})
                         .absolute()
                         .inset_0()
-                    })
-                    .child(
-                        div()
-                            .w(relative(progress))
-                            .h_full()
-                            .rounded(px(3.))
-                            .bg(rgb(palette.text_primary)),
-                    ),
+                }),
             )
     }
 
@@ -249,10 +227,9 @@ impl PlayerBar {
         let Some(track) = track else {
             return div()
                 .size(px(56.))
-                .rounded(px(12.))
-                .bg(rgb(palette.surface_raised))
-                .border_1()
-                .border_color(palette.media_border)
+                .flex_none()
+                .rounded(px(components::ARTWORK_RADIUS))
+                .bg(rgb(palette.control))
                 .into_any_element();
         };
         let artwork = components::artwork(
@@ -260,7 +237,7 @@ impl PlayerBar {
             &self.image_cache,
             track.artwork_url.as_deref(),
             56.,
-            12.,
+            components::ARTWORK_RADIUS,
             CadenceIcon::Music,
         );
         match playing_album(Some(track)) {
@@ -318,43 +295,14 @@ impl PlayerBar {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut credits: Vec<gpui_kit::AnyElement> = Vec::new();
-        for (index, artist) in artist_credits(track).into_iter().enumerate() {
-            if index > 0 {
-                credits.push(div().flex_none().child(", ").into_any_element());
-            }
-            credits.push(Self::artist_link(palette, index, artist, window, cx));
-        }
-        div()
-            .flex()
-            .min_w_0()
-            .text_size(px(12.))
-            .text_color(rgb(palette.text_muted))
-            .children(credits)
-    }
-
-    fn artist_link(
-        palette: CadencePalette,
-        index: usize,
-        artist: model::ArtistRef,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
-        let name = div()
-            .min_w_0()
-            .truncate()
-            .child(SharedString::from(artist.name.clone()));
-        if artist.source_id.is_none() {
-            return name.into_any_element();
-        }
-        components::link(palette, ("player-artist", index), window)
-            .min_w_0()
-            .on_click(Self::navigate_on_click(
-                page::PageEvent::OpenArtist(artist),
-                cx,
-            ))
-            .child(name)
-            .into_any_element()
+        let open = Rc::new(cx.listener(|_, event: &page::PageEvent, _, cx| cx.emit(event.clone())));
+        components::artist_credits(
+            track,
+            |index| components::link(palette, ("player-artist", index), window),
+            open,
+        )
+        .text_size(px(12.))
+        .text_color(rgb(palette.text_muted))
     }
 
     fn bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -383,6 +331,7 @@ impl PlayerBar {
         let loading = player.loading();
         let position_ms = player.display_position_ms(cx.background_executor().now());
         let volume = player.volume();
+        let volume_dragging = player.volume_dragging();
         let shuffle_mode = player.shuffle_mode();
         let shuffle_supported = player.shuffle_supported();
         let shuffle_smart_supported = player.shuffle_smart_supported();
@@ -407,7 +356,7 @@ impl PlayerBar {
             .justify_between()
             .gap(px(PLAYER_BAR_GAP))
             .px(px(PLAYER_BAR_PADDING))
-            .bg(rgb(palette.surface))
+            .bg(rgb(palette.canvas))
             .border_t_1()
             .border_color(rgb(palette.border))
             .child(
@@ -422,9 +371,10 @@ impl PlayerBar {
                     .items_center()
                     .gap(px(12.))
                     .child(self.artwork_link(palette, now_playing.as_ref(), cx))
+                    // As wide as its text, up to the room there is, so the
+                    // heart stays beside the name it belongs to.
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .child(Self::title_line(palette, now_playing.as_ref(), window, cx))
                             .child(Self::credits_line(
@@ -490,6 +440,7 @@ impl PlayerBar {
                                     .size(px(TRANSPORT_BUTTON_SIZE))
                                     .rounded(px(TRANSPORT_BUTTON_SIZE / 2.))
                                     .bg(rgb(palette.text_primary))
+                                    .hover(|style| style.bg(rgb(palette.accent_hover)))
                                     .child(if loading {
                                         Spinner::new()
                                             .color(rgb(palette.on_accent).into())
@@ -532,7 +483,8 @@ impl PlayerBar {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .text_size(px(11.))
+                                .text_size(px(12.))
+                                .font_features(components::tabular_digits())
                                 .text_color(rgb(palette.text_muted))
                                 .child(
                                     div()
@@ -566,15 +518,18 @@ impl PlayerBar {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        components::icon_button_with(
+                        components::icon_toggle(
                             palette,
                             "queue-toggle",
                             CadenceIcon::ListMusic,
-                            17.,
-                            "Queue",
+                            if self.queue_open {
+                                "Close queue"
+                            } else {
+                                "Open queue"
+                            },
+                            self.queue_open,
                         )
                         .track_focus(&self.queue_focus)
-                        .when(self.queue_open, |button| button.bg(rgb(palette.selection)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let open = !this.queue_open;
                             this.set_queue_open(open, cx);
@@ -582,10 +537,15 @@ impl PlayerBar {
                         })),
                     )
                     .child(
-                        components::icon_button_with(palette, "volume", volume_icon, 17., "Volume")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.player.update(cx, |player, cx| player.toggle_mute(cx));
-                            })),
+                        components::icon_button(
+                            palette,
+                            "volume",
+                            volume_icon,
+                            if volume == 0. { "Unmute" } else { "Mute" },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.player.update(cx, |player, cx| player.toggle_mute(cx));
+                        })),
                     )
                     // The volume slider renders in both tiers, so its
                     // keyboard path exists at every width; the tier math
@@ -604,6 +564,7 @@ impl PlayerBar {
                             .h(px(24.))
                             .flex()
                             .items_center()
+                            .group("volume-slider")
                             .cursor_pointer()
                             .rounded(px(8.))
                             .focus_visible(|style| {
@@ -619,32 +580,12 @@ impl PlayerBar {
                                     },
                                 ),
                             )
-                            .child(
-                                div()
-                                    .relative()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded(px(2.))
-                                    .bg(rgb(palette.surface_raised))
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(px(VOLUME_SLIDER_WIDTH * volume))
-                                            .rounded(px(2.))
-                                            .bg(rgb(palette.text_primary)),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(px((VOLUME_SLIDER_WIDTH - 12.) * volume))
-                                            .top(px(-4.))
-                                            .size(px(12.))
-                                            .rounded(px(6.))
-                                            .bg(rgb(palette.text_primary))
-                                            .border_2()
-                                            .border_color(rgb(palette.surface)),
-                                    ),
-                            ),
+                            .child(components::slider_track(
+                                palette,
+                                volume,
+                                "volume-slider",
+                                volume_dragging,
+                            )),
                     ),
             )
     }
@@ -690,8 +631,8 @@ impl Render for PlayerBar {
     }
 }
 
-/// The three-state shuffle toggle left of the transport cluster: dimmed
-/// while off, highlighted on the selection pill while on (shuffle arrows,
+/// The three-state shuffle toggle left of the transport cluster: plain
+/// while off, filled and accented while on (shuffle arrows,
 /// or the sparkles once Smart Shuffle is weaving recommendations in), and
 /// half-faded where toggling would be a no-op.
 fn shuffle_toggle(
@@ -701,34 +642,22 @@ fn shuffle_toggle(
     smart_supported: bool,
 ) -> gpui_kit::base::Button {
     let active = mode.shuffles();
-    let (icon, label) = match mode {
-        ShuffleMode::Smart => (CadenceIcon::Sparkles, "Smart shuffle"),
-        _ => (CadenceIcon::Shuffle, "Shuffle"),
+    let icon = match mode {
+        ShuffleMode::Smart => CadenceIcon::Sparkles,
+        _ => CadenceIcon::Shuffle,
     };
-    components::button(palette, "shuffle-toggle")
+    let label = match mode.toggled(smart_supported) {
+        ShuffleMode::Off => "Turn off shuffle",
+        ShuffleMode::Shuffle => "Turn on shuffle",
+        ShuffleMode::Smart => "Turn on Smart Shuffle",
+    };
+    components::icon_toggle(palette, "shuffle-toggle", icon, label, active)
         .disabled(!supported)
-        .size(px(40.))
-        .flex_none()
-        .rounded(px(20.))
-        .aria_label(label)
-        .when(active, |button| button.bg(rgb(palette.selection)))
-        .when(!active && supported, |button| {
-            button.hover(|style| style.bg(rgb(palette.control)))
-        })
         // Smart stays reachable only where the backend can act on it; the
         // plain shuffle state is always offered on a live context.
         .when(mode == ShuffleMode::Smart && !smart_supported, |button| {
             button.opacity(0.5)
         })
-        .child(components::icon(
-            icon,
-            16.,
-            if active {
-                palette.text_primary
-            } else {
-                palette.text_muted
-            },
-        ))
         .when(!supported, |button| button.opacity(0.5))
 }
 
@@ -752,7 +681,7 @@ impl QueueDrawer {
     }
 
     /// The slide-over queue panel. It slides in from the right edge on
-    /// `FAST`, smooth-out: the panel starts `RISE_DISTANCE` into the window
+    /// `FAST`, smooth-out: the panel starts `EDGE_DISTANCE` past that edge
     /// (never fully off-screen, so the slide reads as a move, not a pop)
     /// and finishes at its rest position. Offsets and opacity only — the
     /// drawer is absolutely positioned and occludes, so nothing beside it
@@ -774,8 +703,9 @@ impl QueueDrawer {
             .top_0()
             .right_0()
             .bottom_0()
-            .w(px(420.))
-            .p(px(24.))
+            .w(px(400.))
+            .pt(px(16.))
+            .px(px(24.))
             .bg(rgb(palette.surface))
             .border_l_1()
             .border_color(rgb(palette.border))
@@ -787,8 +717,8 @@ impl QueueDrawer {
                 Animation::new(FAST).with_easing(smooth_out()),
                 move |drawer, delta| {
                     drawer
-                        .right(px(RISE_DISTANCE * (1. - delta)))
-                        .opacity(SCALE_STEP + (1. - SCALE_STEP) * delta)
+                        .right(px(-EDGE_DISTANCE * (1. - delta)))
+                        .opacity(entrance_opacity(delta))
                 },
             )
             .child(
@@ -796,11 +726,11 @@ impl QueueDrawer {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .mb(px(24.))
+                    .mb(px(16.))
                     .child(
                         div()
-                            .text_size(px(32.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_size(px(20.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text_primary))
                             .child("Queue"),
                     )
@@ -814,22 +744,27 @@ impl QueueDrawer {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseQueue))),
                     ),
             )
-            .child(components::section_label(palette, "Now playing"))
+            .child(components::section_label(palette, "Now playing").mb(px(4.)))
             .child(
-                now_playing
-                    .map(|track| {
-                        self.row(palette, "queue-current", track, true, now_playing_injected)
-                            .into_any_element()
-                    })
-                    .unwrap_or_else(|| {
-                        components::empty_state(palette, "Nothing playing").into_any_element()
-                    }),
+                div().mx(px(-track_row::ROW_PADDING)).child(
+                    now_playing
+                        .map(|track| {
+                            self.row(palette, "queue-current", track, true, now_playing_injected)
+                                .into_any_element()
+                        })
+                        .unwrap_or_else(|| {
+                            components::empty_state(palette, "Nothing playing")
+                                .mx(px(track_row::ROW_PADDING))
+                                .into_any_element()
+                        }),
+                ),
             )
             .child(div().h(px(24.)))
-            .child(components::section_label(palette, "Next"))
+            .child(components::section_label(palette, "Next").mb(px(4.)))
             .child(
                 div()
                     .id("queue-scroll")
+                    .mx(px(-track_row::ROW_PADDING))
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -896,16 +831,10 @@ impl QueueDrawer {
             })
             .justify_start()
             .w_full()
-            .h(px(if current { 72. } else { 62. }))
+            .h(px(track_row::ROW_HEIGHT))
             .flex_none()
-            .mt(px(8.))
-            .px(px(10.))
-            .rounded(px(16.))
-            .bg(if current {
-                rgb(palette.selection)
-            } else {
-                rgb(palette.surface)
-            })
+            .px(px(track_row::ROW_PADDING))
+            .rounded(px(8.))
             .when(!current, |row| {
                 row.cursor_pointer()
                     .hover(|style| style.bg(rgb(palette.surface_hover)))
@@ -917,8 +846,8 @@ impl QueueDrawer {
                 palette,
                 &self.image_cache,
                 track.artwork_url.as_deref(),
-                if current { 48. } else { 40. },
-                8.,
+                40.,
+                components::ARTWORK_RADIUS,
                 CadenceIcon::Music,
             ))
             .child(
@@ -929,21 +858,21 @@ impl QueueDrawer {
                         div()
                             .w_full()
                             .truncate()
-                            .text_size(px(13.))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(palette.text_primary))
+                            .text_size(px(14.))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(if current {
+                                palette.link
+                            } else {
+                                palette.text_primary
+                            }))
                             .child(track.title.clone()),
                     )
                     .child(
                         div()
                             .w_full()
                             .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(if current {
-                                palette.text
-                            } else {
-                                palette.text_muted
-                            }))
+                            .text_size(px(13.))
+                            .text_color(rgb(palette.text_muted))
                             .child(track.artist.clone()),
                     ),
             )
@@ -962,7 +891,8 @@ impl QueueDrawer {
                     .w(px(44.))
                     .flex_none()
                     .text_right()
-                    .text_size(px(12.))
+                    .text_size(px(13.))
+                    .font_features(components::tabular_digits())
                     .text_color(rgb(palette.text_muted))
                     .child(format_duration(track.duration_ms)),
             )

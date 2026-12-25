@@ -102,7 +102,7 @@ fn apply_palette(palette: CadencePalette, colors: &mut ThemeColor) {
     colors.accent = rgb(palette.control_hover).into();
     colors.accent_foreground = rgb(palette.text_primary).into();
     colors.list_hover = rgb(palette.surface_hover).into();
-    colors.list_active = rgb(palette.selection).into();
+    colors.list_active = rgb(palette.selected).into();
     colors.selection = rgb(palette.selection).into();
     colors.switch = rgb(palette.control_hover).into();
     colors.switch_thumb = rgb(palette.surface).into();

@@ -11,7 +11,6 @@ use gpui_kit::{SharedString, component::IconNamed};
 pub(super) enum CadenceIcon {
     ArrowDown,
     ArrowUp,
-    Bot,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
@@ -23,6 +22,7 @@ pub(super) enum CadenceIcon {
     ExternalLink,
     Folder,
     FolderOpen,
+    Headphones,
     Heart,
     HeartFill,
     House,
@@ -54,7 +54,6 @@ impl CadenceIcon {
     pub(super) const ALL: [Self; 38] = [
         Self::ArrowDown,
         Self::ArrowUp,
-        Self::Bot,
         Self::ChevronDown,
         Self::ChevronLeft,
         Self::ChevronRight,
@@ -66,6 +65,7 @@ impl CadenceIcon {
         Self::ExternalLink,
         Self::Folder,
         Self::FolderOpen,
+        Self::Headphones,
         Self::Heart,
         Self::HeartFill,
         Self::House,
@@ -96,7 +96,6 @@ impl CadenceIcon {
         match self {
             Self::ArrowDown => "arrow-down",
             Self::ArrowUp => "arrow-up",
-            Self::Bot => "bot",
             Self::ChevronDown => "chevron-down",
             Self::ChevronLeft => "chevron-left",
             Self::ChevronRight => "chevron-right",
@@ -108,6 +107,7 @@ impl CadenceIcon {
             Self::ExternalLink => "external-link",
             Self::Folder => "folder",
             Self::FolderOpen => "folder-open",
+            Self::Headphones => "headphones",
             Self::Heart => "heart",
             Self::HeartFill => "heart-fill",
             Self::House => "house",

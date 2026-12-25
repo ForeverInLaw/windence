@@ -42,6 +42,7 @@ use spotify_gpui_client::{
 use library_pages::LibrarySection;
 use workspace::Workspace;
 
+mod glide;
 mod http;
 mod icons;
 mod image_cache;
@@ -81,7 +82,10 @@ struct CadencePalette {
     surface_hover: u32,
     control: u32,
     control_hover: u32,
+    /// The accent-tinted fill: selected text and drop targets.
     selection: u32,
+    /// The neutral fill behind whatever is chosen, playing or switched on.
+    selected: u32,
     text_primary: u32,
     text: u32,
     text_muted: u32,
@@ -102,10 +106,11 @@ impl CadencePalette {
         canvas: 0xFBFAF9,
         surface: 0xFFFFFF,
         surface_raised: 0xF2F0ED,
-        surface_hover: 0xF8F7F4,
+        surface_hover: 0xF4F2EE,
         control: 0xF6F4EF,
         control_hover: 0xEAE6DD,
         selection: 0xD8ECFC,
+        selected: 0xEAE7E1,
         text_primary: 0x171717,
         text: 0x494440,
         text_muted: 0x757373,
@@ -133,16 +138,17 @@ impl CadencePalette {
 
     const DARK: Self = Self {
         canvas: 0x121212,
-        surface: 0x1A1A1A,
-        surface_raised: 0x292929,
-        surface_hover: 0x242424,
-        control: 0x303030,
-        control_hover: 0x404040,
+        surface: 0x181818,
+        surface_raised: 0x242424,
+        surface_hover: 0x222222,
+        control: 0x2A2A2A,
+        control_hover: 0x3A3A3A,
         selection: 0x183B56,
+        selected: 0x2C2C2C,
         text_primary: 0xF5F3EF,
         text: 0xD5D1CB,
         text_muted: 0xA09D99,
-        border: 0x414141,
+        border: 0x333333,
         focus_ring: 0xA8A5A1,
         danger: 0xF87171,
         destructive: 0xFF6961,
@@ -909,6 +915,8 @@ mod palette_contrast_tests {
                 ("surface_raised", palette.surface_raised),
                 ("control", palette.control),
                 ("selection", palette.selection),
+                ("selected", palette.selected),
+                ("surface_hover", palette.surface_hover),
             ] {
                 assert!(
                     contrast_ratio(palette.focus_ring, surface) >= FOCUS_RING_FLOOR,
@@ -929,14 +937,20 @@ mod palette_contrast_tests {
             ("light", CadencePalette::LIGHT),
             ("dark", CadencePalette::DARK),
         ] {
-            assert!(
-                contrast_ratio(palette.selection, palette.canvas) >= SELECTION_FLOOR,
-                "{} theme selection {} against canvas {} is below the {} floor",
-                theme,
-                hex(palette.selection),
-                hex(palette.canvas),
-                SELECTION_FLOOR
-            );
+            for (name, fill) in [
+                ("selection", palette.selection),
+                ("selected", palette.selected),
+            ] {
+                assert!(
+                    contrast_ratio(fill, palette.canvas) >= SELECTION_FLOOR,
+                    "{} theme {} {} against canvas {} is below the {} floor",
+                    theme,
+                    name,
+                    hex(fill),
+                    hex(palette.canvas),
+                    SELECTION_FLOOR
+                );
+            }
         }
     }
 
