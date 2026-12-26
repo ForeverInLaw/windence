@@ -1,12 +1,22 @@
-# Checks what Spotify Soloist can do for Windence. Start Soloist first:
+# Checks whether Windence could play through Spotify Soloist, one track at a
+# time. Start Soloist first:
 #   .\soloist.exe --device-name "Windence test" --ws 127.0.0.1:9090
 # then pick "Windence test" in the Spotify app and run this script.
-# The log holds track links, times and errors. It has no key and no account name.
+#
+#   .\soloist-check.ps1             about two minutes, no questions
+#   .\soloist-check.ps1 -Ends 20    more track ends, about four minutes
+#   .\soloist-check.ps1 -Watch 40   sends nothing, records for 40 minutes
+#
+# The files hold track and playlist links, times and errors. They have no key,
+# account name or device name.
 param(
     [string]$Address = '127.0.0.1:9090',
     [string]$First = 'spotify:track:7d23MhPFE9eB3U8DPRirnL',
     [string]$Second = 'spotify:track:40tPP3K10yMZxwnT65REKj',
-    [string]$Log = (Join-Path (Get-Location) 'soloist-check.log')
+    [int]$Ends = 6,
+    [int]$Watch = 0,
+    [string]$Log = (Join-Path (Get-Location) 'soloist-check.log'),
+    [string]$Trace = (Join-Path (Get-Location) 'soloist-trace.jsonl')
 )
 $ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -21,7 +31,9 @@ $script:durationMs = 0
 $script:status = 'unknown'
 $script:signedIn = $false
 $results = New-Object Collections.Generic.List[string]
-Set-Content -Path $Log -Value 'Soloist check' -Encoding UTF8
+$script:changes = 0
+Set-Content -Path $Log -Value 'Soloist check 2' -Encoding UTF8
+Set-Content -Path $Trace -Value '' -Encoding UTF8
 
 function Note([string]$line) {
     $stamped = '{0,8} ms  {1}' -f $clock.ElapsedMilliseconds, $line
@@ -32,11 +44,6 @@ function Note([string]$line) {
 function Result([string]$line) {
     $results.Add($line)
     Note "RESULT $line"
-}
-
-function Ask([string]$question) {
-    $answer = Read-Host $question
-    Result "$question $answer"
 }
 
 function Send([string]$command, [hashtable]$fields = @{}) {
@@ -70,6 +77,7 @@ function Read-Message($message) {
         }
         'playback_changed' {
             $script:status = $message.status
+            $script:changes++
             Note "< playback_changed $($message.status)"
         }
         'position_sync' { Note "< position_sync at=$($message.position.position_ms) speed=$($message.position.speed)" }
@@ -97,6 +105,8 @@ function Receive([int]$waitMs) {
         if (-not $got.EndOfMessage) { continue }
         $json = [Text.Encoding]::UTF8.GetString($script:text.ToArray())
         $script:text.SetLength(0)
+        $clean = $json -replace '"device_name"\s*:\s*"[^"]*"', '"device_name":""'
+        Add-Content -Path $Trace -Value ('{0} {1}' -f $clock.ElapsedMilliseconds, $clean) -Encoding UTF8
         Read-Message ($json | ConvertFrom-Json)
         return
     }
@@ -114,63 +124,70 @@ function WaitFor([scriptblock]$condition, [int]$timeoutMs) {
 
 function Listen([int]$ms) { $null = WaitFor { $false } $ms }
 
-function Timed([string]$name, [long]$ms) {
-    if ($ms -lt 0) { Result "${name}: FAILED, timed out" } else { Result "${name}: $ms ms" }
-}
-
 try {
     $null = $socket.ConnectAsync([Uri]"ws://$Address", $none).GetAwaiter().GetResult()
     Send 'get_auth_state'
     if ((WaitFor { $script:signedIn } 5000) -lt 0) {
         throw 'Soloist is not paired. Pick it in the Spotify app, then run this again.'
     }
+    if ($Watch -gt 0) {
+        Note "Recording for $Watch minutes. Use the Spotify app as you like."
+        Listen ($Watch * 60000)
+        Result "recorded $Watch minutes"
+        return
+    }
+
     Send 'activate'
+    Send 'set_repeat_context' @{ enabled = $false }
+    Send 'set_repeat_track' @{ enabled = $false }
+    Send 'set_shuffle' @{ enabled = $false }
     Listen 2000
 
-    Note '--- 1. Does a track play?'
-    Send 'play' @{ uri = $First }
-    Timed 'track start' (WaitFor { $script:item -eq $First -and $script:status -eq 'playing' } 20000)
-    Listen 8000
-    Ask 'Do you hear the first track? (y/n)'
+    # Starts one track the way Windence would and waits until it plays.
+    function Play-One([string]$uri) {
+        $script:status = 'waiting'
+        Send 'play' @{ uri = $uri }
+        return WaitFor { $script:item -eq $uri -and $script:status -eq 'playing' } 20000
+    }
 
-    Note '--- 2. How does the next queued track start?'
+    Note "--- 1. $Ends track ends"
+    for ($n = 1; $n -le $Ends; $n++) {
+        if ($n % 2) { $uri = $First } else { $uri = $Second }
+        $ms = Play-One $uri
+        if ($ms -lt 0 -or $script:durationMs -lt 15000) { Result "end ${n}: SKIPPED, the track did not start"; continue }
+        Listen 1500
+        $script:status = 'waiting'
+        Send 'seek' @{ position_ms = $script:durationMs - 5000 }
+        $null = WaitFor { $script:status -eq 'playing' } 5000
+        $from = $clock.ElapsedMilliseconds
+        $before = $script:changes
+        $null = WaitFor { $script:changes -ne $before -or $script:item -ne $uri } 12000
+        $ended = $clock.ElapsedMilliseconds - $from
+        if ($n -eq 1) { Listen 4000 }
+        $what = if ($script:item -ne $uri) { "another track: $($script:item)" } elseif ($n -eq 1 -and $script:status -eq 'playing') { 'the same track again' } else { "status $($script:status)" }
+        Result "end ${n}: start took $ms ms, first sign of the end after $ended ms (about 5000 expected), then $what"
+    }
+
+    Note '--- 2. Quick skips'
+    foreach ($n in 1..10) {
+        if ($n % 2) { $uri = $First } else { $uri = $Second }
+        Send 'play' @{ uri = $uri }
+        Listen 400
+    }
+    Listen 5000
+    Result "ten quick skips: ended on the right track: $($script:item -eq $Second), status $($script:status)"
+
+    Note '--- 3. Does a queued track outlive a new play?'
+    $null = Play-One $First
     Send 'add_to_queue' @{ uri = $Second }
-    Listen 2000
+    Listen 1500
+    $null = Play-One $First
     Send 'get_queue' @{ limit = 3 }
-    Listen 1000
-    if ($script:item -eq $First -and $script:durationMs -gt 15000) {
-        Send 'seek' @{ position_ms = $script:durationMs - 10000 }
-        Timed 'queued track, after a seek to 10000 ms before the end' (WaitFor { $script:item -eq $Second -and $script:status -eq 'playing' } 25000)
-        Listen 5000
-        Ask 'Was there a gap between the two tracks? (none/short/long)'
-    } else {
-        Result 'queued track: SKIPPED, the first track is not active or has no length'
-    }
-
-    Note '--- 3. Can a voice line go between pause and play?'
-    Send 'pause'
-    Timed 'pause' (WaitFor { $script:status -eq 'paused' } 5000)
-    try {
-        Add-Type -AssemblyName System.Speech
-        (New-Object Speech.Synthesis.SpeechSynthesizer).Speak('This is a test of the DJ voice.')
-    } catch {
-        Note "voice not available: $($_.Exception.Message)"
-    }
-    Send 'play'
-    Timed 'resume' (WaitFor { $script:status -eq 'playing' } 5000)
+    Listen 1500
+    Send 'skip_next'
     Listen 3000
-
-    Note '--- 4. What follows the last track?'
-    Send 'play' @{ uri = $Second }
-    Listen 3000
-    if ($script:item -eq $Second -and $script:status -eq 'playing' -and $script:durationMs -gt 15000) {
-        Send 'seek' @{ position_ms = $script:durationMs - 8000 }
-        $null = WaitFor { $script:item -ne $Second -or $script:status -in 'idle', 'paused' } 25000
-        Listen 5000
-        Result "after the last track: status=$($script:status) item=$($script:item) (last was $Second)"
-    } else {
-        Result 'after the last track: SKIPPED, the track did not start'
-    }
+    $left = $script:item -eq $Second
+    Result "queued track is still there after a new play: $left"
     Send 'pause'
     Listen 1000
 } catch {
@@ -179,5 +196,5 @@ try {
     $socket.Dispose()
     Write-Host "`nSummary:"
     $results | ForEach-Object { Write-Host "  $_" }
-    Write-Host "`nLog: $Log"
+    Write-Host "`nFiles: $Log and $Trace"
 }
