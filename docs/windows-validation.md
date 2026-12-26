@@ -170,6 +170,10 @@ survive. Older comparison artifacts keep their original Cadence filenames.
       reopened main window.
 - [ ] Ordinary music and DJ narration play. Switching the default output or
       connecting Bluetooth changes the output and recovers from a stall.
+- [ ] Load every CPU core to 100% with normal-priority work, such as a Rust
+      build, and play music for 10 minutes. There are no audible gaps and the
+      log has no "audio queue ran dry" line. If gaps are heard without that
+      line, the device callback was late. With it, decoding or the network was.
 
 ## Appearance comparison
 

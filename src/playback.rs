@@ -142,6 +142,9 @@ pub struct Playback {
     /// to the device is dropped rather than played out first. Cleared by
     /// the next line, which is a fresh intent to speak.
     narration_interrupted: Arc<AtomicBool>,
+    /// Raised before a load or a seek, so the sink does not log the silence
+    /// they cause as a playback fault.
+    silence_expected: Arc<AtomicBool>,
     /// Narration synthesis answers with a redirect that must be read, not
     /// followed, so this client is configured differently from the
     /// session's own.
@@ -292,11 +295,14 @@ impl Playback {
         let sink_mixer = mixer.clone();
         let narration_interrupted = Arc::new(AtomicBool::new(false));
         let sink_interrupted = narration_interrupted.clone();
+        let silence_expected = Arc::new(AtomicBool::new(false));
+        let sink_silence_expected = silence_expected.clone();
         let player = Player::new(player_config, session.clone(), volume, move || {
             audio::open(
                 narration.clone(),
                 sink_mixer.get_soft_volume(),
                 sink_interrupted.clone(),
+                sink_silence_expected.clone(),
             )
         });
         Ok(Self {
@@ -305,6 +311,7 @@ impl Playback {
             session,
             narration: narration_sender,
             narration_interrupted,
+            silence_expected,
             http: oauth2_reqwest::ClientBuilder::new()
                 .redirect(oauth2_reqwest::redirect::Policy::none())
                 .build()
@@ -314,6 +321,7 @@ impl Playback {
     }
 
     pub fn load(&self, spotify_uri: SpotifyUri, playing: bool, position_ms: u32) {
+        self.silence_expected.store(true, Ordering::Relaxed);
         self.player.load(spotify_uri, playing, position_ms);
     }
 
@@ -331,6 +339,7 @@ impl Playback {
 
     pub fn seek(&self, position_ms: u32) {
         self.silence_narration();
+        self.silence_expected.store(true, Ordering::Relaxed);
         self.player.seek(position_ms);
     }
 
