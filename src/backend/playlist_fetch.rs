@@ -3,7 +3,7 @@ use crate::playlist::{PlaylistPage, PlaylistSnapshot};
 
 pub(super) struct Context {
     pub spotify: Spotify,
-    pub playback: Option<Playback>,
+    pub playback: Option<PlaybackSession>,
     pub playlist: Playlist,
     pub store: BlockingStore,
     pub generation: u64,
