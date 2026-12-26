@@ -99,6 +99,12 @@ vergen = "=9.0.6"
 protobuf-codegen = "=3.7.2"
 winresource = "0.1.31"
 
+# Spotify stopped sending an album's `genres`, and rspotify-model 0.16.1 cannot
+# read an album without it. The fix is merged but not released: drop this once
+# a release newer than 0.16.1 is out.
+[patch.crates-io]
+rspotify-model = { git = "https://github.com/ramsayleung/rspotify", rev = "96fe03cc19052526ae9bf509372b117156b174fc" }
+
 [profile.dev]
 opt-level = 0
 

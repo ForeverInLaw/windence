@@ -1177,6 +1177,37 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_album_without_genres_still_opens() {
+        let api = SpotifyApi::new(vec![(
+            "/albums/4aawyAB9vmqN3uQ7FjRGTy",
+            200,
+            serde_json::json!({
+                "album_type": "album",
+                "artists": [],
+                "copyrights": [],
+                "external_ids": {},
+                "external_urls": {},
+                "href": "",
+                "id": "4aawyAB9vmqN3uQ7FjRGTy",
+                "images": [],
+                "name": "Storm",
+                "release_date": "2026-01-01",
+                "release_date_precision": "day",
+                "tracks": {
+                    "href": "", "items": [], "limit": 50, "next": null,
+                    "offset": 0, "previous": null, "total": 0
+                }
+            }),
+        )])
+        .await;
+
+        let (album, tracks) = api.spotify.album("4aawyAB9vmqN3uQ7FjRGTy").await.unwrap();
+
+        assert_eq!(album.name, "Storm");
+        assert!(tracks.is_empty());
+    }
+
+    #[tokio::test]
     async fn playlist_account_identity_reuses_the_existing_profile_request() {
         let mut api = SpotifyApi::new(vec![("/me/", 200, serde_json::json!({
             "id":"account-one", "display_name":"Shared name", "external_urls": {}, "images": [], "href":"http://example/me", "type":"user", "uri":"spotify:user:account-one", "followers":{"href":null,"total":0}

@@ -48,7 +48,8 @@ gh attestation verify Windence-<version>-windows-x64-setup.exe --repo ForeverInL
 You need:
 
 - Windows 10 version 2004 (build 19041) or newer, or Windows 11, on an x64 PC.
-- A Spotify Premium account.
+- A Spotify Premium account. Spotify does not let some accounts play music in
+  apps built on librespot, such as Windence. We cannot fix that in Windence.
 - A Spotify developer Client ID. Windence guides you through setup on first launch.
 
 ### Switch between the Store version and the installer
