@@ -11,7 +11,7 @@ use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message as F
 use super::{
     EngineEvent, SoloistEngine, Source,
     deck::{Deck, Step},
-    protocol::Command,
+    protocol::{Clock, Command, Message},
 };
 
 const ONE: &str = "spotify:track:one";
@@ -78,8 +78,11 @@ impl Player {
     }
 
     fn wait(&mut self, time: Duration) {
-        self.now += time;
-        self.deck.tick(self.now);
+        let until = self.now + time;
+        while self.now < until {
+            self.now = until.min(self.now + Duration::from_millis(250));
+            self.deck.tick(self.now);
+        }
     }
 
     fn steps(&mut self) -> Vec<Step> {
@@ -94,6 +97,13 @@ impl Player {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The answer to a play command for a track that cannot be played.
+    fn falls_idle(&mut self) {
+        self.confirms_play();
+        self.status("idle");
+        self.wait(Duration::from_millis(2_250));
     }
 
     /// What was reported other than positions.
@@ -306,14 +316,183 @@ fn what_soloist_plays_after_the_queue_has_ended_is_paused() {
 }
 
 #[test]
-fn an_unpaired_soloist_says_so() {
+fn a_start_waits_for_the_sign_in_and_then_says_that_it_is_missing() {
+    let signed_out = json!({"type": "auth_state", "logged_in": false});
     let mut player = Player::paired();
-    player.hears(json!({"type": "auth_state", "logged_in": false}));
+    player.hears(signed_out.clone());
     player.load(ONE, 0);
+    player.wait(Duration::from_secs(3));
+    assert_eq!(player.changes(), [EngineEvent::Loading { uri: ONE.into() }]);
+    player.hears(json!({"type": "auth_state", "logged_in": true, "is_active": true}));
+    assert!(player.steps().contains(&Step::Send(Command::Play {
+        uri: Some(ONE.into())
+    })));
+
+    player.hears(signed_out);
+    player.load(TWO, 0);
+    player.wait(Duration::from_secs(13));
     assert!(matches!(
         player.changes().last(),
         Some(EngineEvent::Failed { reason, .. }) if reason.contains("device list")
     ));
+}
+
+#[test]
+fn a_track_that_cannot_be_played_is_skipped_but_not_a_whole_queue() {
+    let unavailable = EngineEvent::Unavailable { uri: TWO.into() };
+    let mut player = Player::playing();
+    for _ in 0..2 {
+        player.load(TWO, 0);
+        player.falls_idle();
+        assert_eq!(player.changes().last(), Some(&unavailable));
+    }
+    // One that plays starts the count again.
+    player.load(ONE, 0);
+    player.track_starts(ONE);
+    for _ in 0..2 {
+        player.load(TWO, 0);
+        player.falls_idle();
+        assert_eq!(player.changes().last(), Some(&unavailable));
+    }
+    player.load(TWO, 0);
+    player.falls_idle();
+    assert!(matches!(
+        player.changes().last(),
+        Some(EngineEvent::Failed { .. })
+    ));
+}
+
+#[test]
+fn soloist_starts_afresh_after_giving_up_on_failed_starts() {
+    let mut player = Player::playing();
+    player.load(TWO, 0);
+    player.falls_idle();
+    player.steps();
+    let now = player.now;
+    player.deck.give_up(now);
+    player.load(TWO, 0);
+    let steps = player.steps();
+    assert!(steps.contains(&Step::Reopen));
+    assert!(!steps.iter().any(|step| matches!(step, Step::Send(_))));
+
+    player.hears(json!({"type": "auth_state", "logged_in": true, "is_active": false}));
+    player.steps();
+    player.track_starts(TWO);
+    assert_eq!(player.changes(), [playing(TWO, 0)]);
+}
+
+#[test]
+fn sleep_does_not_end_the_track() {
+    let mut player = Player::playing();
+    player.wait(Duration::from_secs(10));
+    player.steps();
+    player.now += Duration::from_secs(600);
+    let now = player.now;
+    player.deck.tick(now);
+    player.wait(Duration::from_secs(10));
+    assert_eq!(player.changes(), []);
+}
+
+#[test]
+fn the_end_right_after_the_start_is_still_the_end() {
+    let mut player = Player::playing();
+    let now = player.now;
+    player.deck.seek(LENGTH_MS - 1_000, now);
+    player.at(LENGTH_MS - 1_000);
+    player.wait(Duration::from_secs(1));
+    player.changes_to(TWO);
+    assert_eq!(player.changes(), [ended(ONE)]);
+}
+
+#[test]
+fn a_track_replaced_by_another_release_ends_on_time() {
+    const RELEASE: &str = "spotify:track:one-remastered";
+    let mut player = Player::paired();
+    player.load(ONE, 0);
+    player.track_starts(RELEASE);
+    player.wait(Duration::from_millis(3_250));
+    assert_eq!(player.changes().last(), Some(&playing(ONE, 0)));
+    let left = u64::from(LENGTH_MS) - 3_250;
+    player.wait(Duration::from_millis(left));
+    player.changes_to(TWO);
+    assert_eq!(player.changes(), [ended(ONE)]);
+}
+
+#[test]
+fn a_track_stopped_while_it_starts_does_not_play_on() {
+    let mut player = Player::paired();
+    player.load(ONE, 0);
+    player.confirms_play();
+    let now = player.now;
+    player.deck.stop(now);
+    player.wait(Duration::from_secs(8));
+    player.steps();
+    player.changes_to(ONE);
+    player.status("playing");
+    player.wait(Duration::from_millis(250));
+    assert_eq!(player.steps(), [Step::Send(Command::Pause)]);
+}
+
+#[test]
+fn a_resume_is_told_apart_by_who_asked() {
+    let mut player = Player::playing();
+    player.status("paused");
+    player.status("playing");
+    assert!(matches!(
+        player.changes().as_slice(),
+        [EngineEvent::Paused { .. }, EngineEvent::Resumed { .. }]
+    ));
+
+    // A quick pause and play: the play must go out before the pause shows.
+    let now = player.now;
+    player.deck.pause();
+    player.deck.play(now);
+    assert_eq!(
+        player.steps(),
+        [
+            Step::Send(Command::Pause),
+            Step::Send(Command::Play { uri: None })
+        ]
+    );
+    player.status("paused");
+    player.status("playing");
+    assert!(matches!(
+        player.changes().as_slice(),
+        [EngineEvent::Paused { .. }, EngineEvent::Playing { .. }]
+    ));
+}
+
+#[test]
+fn a_takeover_by_another_device_pauses_the_track() {
+    let mut player = Player::playing();
+    player.wait(Duration::from_secs(5));
+    player.steps();
+    player.hears(json!({"type": "device_changed", "is_active": false, "device_name": "Phone"}));
+    assert_eq!(player.changes(), [paused(ONE, 5_002)]);
+    let now = player.now;
+    player.deck.play(now);
+    assert!(player.steps().contains(&Step::Send(Command::Activate)));
+}
+
+#[test]
+fn an_old_position_is_brought_up_to_date() {
+    let mut clock = Clock::default();
+    let mut read = |position_ms: u32, timestamp_ms: u32, speed: f64, unix_ms: f64| {
+        let mut message: Message = serde_json::from_value(json!({
+            "type": "position_sync",
+            "position": {"position_ms": position_ms, "timestamp_ms": timestamp_ms, "speed": speed}
+        }))
+        .unwrap();
+        clock.update(&mut message, unix_ms);
+        match message {
+            Message::PositionSync { position } => position.ms(),
+            _ => unreachable!(),
+        }
+    };
+    // Soloist's clock runs 5 s behind. Only the message's age may count.
+    assert_eq!(read(1_000, 10_000, 1., 15_000.), 1_000);
+    assert_eq!(read(1_000, 10_000, 1., 25_000.), 11_000);
+    assert_eq!(read(1_000, 10_000, 0., 25_000.), 1_000);
 }
 
 #[test]

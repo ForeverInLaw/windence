@@ -60,6 +60,11 @@ pub(super) enum Message {
         status: Status,
         item: Option<Item>,
         position: Option<Position>,
+        is_active: Option<bool>,
+    },
+    /// Playback moved to or from another device.
+    DeviceChanged {
+        is_active: bool,
     },
     TrackChanged {
         item: Option<Item>,
@@ -118,13 +123,47 @@ struct PlaybackDecoration {
     duration_ms: Option<f64>,
 }
 
+/// Where the track was at `timestamp_ms`, which may be a while ago.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Position {
     position_ms: f64,
+    #[serde(default)]
+    timestamp_ms: f64,
+    #[serde(default)]
+    speed: f64,
 }
 
 impl Position {
     pub(super) fn ms(&self) -> u32 {
         self.position_ms as u32
+    }
+}
+
+/// Turns positions with an old timestamp into where the track is now.
+///
+/// The timestamps may come from another computer's clock, so the two clocks
+/// are compared: the smallest difference seen is that of a message that has
+/// only just been written.
+#[derive(Default)]
+pub(super) struct Clock {
+    offset_ms: Option<f64>,
+}
+
+impl Clock {
+    pub(super) fn update(&mut self, message: &mut Message, unix_ms: f64) {
+        let position = match message {
+            Message::PositionSync { position }
+            | Message::PlaybackState {
+                position: Some(position),
+                ..
+            } if position.timestamp_ms > 0. => position,
+            _ => return,
+        };
+        let difference = unix_ms - position.timestamp_ms;
+        let offset = self
+            .offset_ms
+            .map_or(difference, |offset| offset.min(difference));
+        self.offset_ms = Some(offset);
+        position.position_ms += (difference - offset) * position.speed;
     }
 }

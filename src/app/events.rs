@@ -81,6 +81,7 @@ impl Workspace {
                 | BackendEvent::QueueEnded
                 | BackendEvent::StationChanged(_)
                 | BackendEvent::Playing { .. }
+                | BackendEvent::Resumed { .. }
                 | BackendEvent::Loading { .. }
                 | BackendEvent::Paused { .. }
                 | BackendEvent::EndOfTrack { .. }

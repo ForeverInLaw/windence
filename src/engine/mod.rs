@@ -33,6 +33,11 @@ pub enum EngineEvent {
         uri: String,
         position_ms: u32,
     },
+    /// Music came back without Windence asking, from another device.
+    Resumed {
+        uri: String,
+        position_ms: u32,
+    },
     Paused {
         uri: String,
         position_ms: u32,
@@ -200,6 +205,16 @@ impl Engine {
         match self {
             Self::Librespot(engine) => engine.stop(),
             Self::Soloist(engine) => engine.stop(),
+        }
+    }
+
+    /// Stops after a failure that the next track would share. Soloist
+    /// remembers a track it could not start, even once the cause is gone, so
+    /// it begins afresh with the next one.
+    pub fn give_up(&self) {
+        match self {
+            Self::Librespot(engine) => engine.stop(),
+            Self::Soloist(engine) => engine.give_up(),
         }
     }
 

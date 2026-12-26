@@ -16,6 +16,17 @@ const END_WINDOW_MS: u32 = 2_000;
 const RESTART_WINDOW_MS: u32 = 3_000;
 /// How long a start may take, with the program's own start included.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// Soloist falls idle, without an error, on a track it cannot play. A start
+/// that stays idle for this long has failed.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+/// After this many failed starts in a row the tracks are not the problem.
+const MAX_FAILED_STARTS: u32 = 3;
+/// Soloist connects to Windence before it has signed in to Spotify.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(12);
+/// How long Soloist gets to say what it is doing after a track is overdue.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(6);
+/// No tick for this long means that the computer slept, and the music too.
+const SLEEP_GAP: Duration = Duration::from_secs(5);
 /// How long Soloist may buffer in the middle of a track.
 const STALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// Quick skips leave messages about earlier tracks behind. For this long after
@@ -33,14 +44,18 @@ const NEXT_TRACK_GRACE: Duration = Duration::from_secs(1);
 const HUSH_TIME: Duration = Duration::from_secs(5);
 const POSITION_INTERVAL: Duration = Duration::from_secs(1);
 
+const NOTHING_STARTS: &str =
+    "Soloist could not start several tracks in a row. Check your internet connection";
 const NOT_PAIRED: &str =
     "Soloist is not connected to Spotify. Choose Windence in the Spotify app's device list";
 
 /// What the deck wants done, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Step {
-    /// Start the program and connect to it.
+    /// Start the program and connect to it, unless that is done.
     Open,
+    /// The same, but end the running one first.
+    Reopen,
     Send(Command),
     Report(EngineEvent),
 }
@@ -67,7 +82,25 @@ struct Starting {
     /// Whether anything has changed since Soloist took the command. Until
     /// then its state is still that of the track before.
     moved: bool,
+    /// Since when Soloist has been idle instead of loading.
+    idle_since: Option<Instant>,
+    /// The last position that came in, and when.
+    heard: Option<(u32, Instant)>,
     then_pause: bool,
+}
+
+impl Starting {
+    fn new(position_ms: u32, now: Instant) -> Self {
+        Self {
+            since: now,
+            position_ms,
+            sent: false,
+            moved: false,
+            idle_since: None,
+            heard: None,
+            then_pause: false,
+        }
+    }
 }
 
 struct Live {
@@ -83,8 +116,12 @@ struct Live {
     seek: Option<(u32, Instant)>,
     /// We asked for the pause, so one near the end is not the end.
     pausing: bool,
-    /// The track should be over, and Soloist was asked what it is doing.
-    asked: bool,
+    /// A pause has been reported, and nothing since.
+    paused: bool,
+    /// We asked for the music to go on.
+    resuming: bool,
+    /// When the track should have been over and Soloist was asked about it.
+    asked: Option<Instant>,
     reported_at: Instant,
 }
 
@@ -121,10 +158,16 @@ pub(super) struct Deck {
     /// Play commands Soloist has not confirmed yet. Messages that arrive
     /// before the last one is confirmed are about earlier tracks.
     unconfirmed_plays: u32,
+    /// Starts that failed since a track last played.
+    failed_starts: u32,
+    /// Whether to run Soloist afresh for the next start.
+    reopen: bool,
     /// What Soloist last said it holds.
     item: Item,
     status: Status,
-    hush: Option<Instant>,
+    /// From when and until when music that nobody asked for is paused.
+    hush: Option<(Instant, Instant)>,
+    last_tick: Option<Instant>,
     steps: Vec<Step>,
 }
 
@@ -135,6 +178,7 @@ impl Deck {
     }
 
     pub(super) fn load(&mut self, uri: String, playing: bool, position_ms: u32, now: Instant) {
+        let starting = self.is_starting();
         self.track = Some(Track {
             uri: uri.clone(),
             phase: Phase::Parked { position_ms },
@@ -143,7 +187,7 @@ impl Deck {
             self.report(EngineEvent::Loading { uri });
             self.start(position_ms, now);
         } else {
-            self.silence(now);
+            self.silence(starting, now);
             self.report(EngineEvent::Paused { uri, position_ms });
         }
     }
@@ -159,8 +203,14 @@ impl Deck {
             }
             Phase::Starting(starting) => starting.then_pause = false,
             Phase::Live(live) => {
-                live.pausing = false;
-                self.send_play(None);
+                if live.paused || std::mem::take(&mut live.pausing) {
+                    live.resuming = true;
+                    self.send_play(None);
+                } else {
+                    // It already plays, so no message will say so.
+                    let (uri, position_ms) = (track.uri.clone(), live.position(now));
+                    self.report(EngineEvent::Playing { uri, position_ms });
+                }
             }
         }
     }
@@ -185,7 +235,7 @@ impl Deck {
                 live.position_ms = position_ms;
                 live.at = now;
                 live.seek = Some((position_ms, now));
-                live.asked = false;
+                live.asked = None;
                 self.send(Command::Seek { position_ms });
             }
         }
@@ -199,8 +249,16 @@ impl Deck {
     }
 
     pub(super) fn stop(&mut self, now: Instant) {
+        let starting = self.is_starting();
         self.track = None;
-        self.silence(now);
+        self.silence(starting, now);
+    }
+
+    /// Stops after a failure. See [`crate::engine::Engine::give_up`].
+    pub(super) fn give_up(&mut self, now: Instant) {
+        self.stop(now);
+        self.reopen |= self.failed_starts > 0;
+        self.failed_starts = 0;
     }
 
     /// The current position, unless a seek is still on its way.
@@ -219,6 +277,13 @@ impl Deck {
 
     /// The program or the connection is gone.
     pub(super) fn closed(&mut self, reason: &str, now: Instant) {
+        self.forget();
+        self.fail(reason, now);
+    }
+
+    /// Drops what the last run of the program said.
+    fn forget(&mut self) {
+        self.reopen = false;
         self.signed_in = None;
         self.active = false;
         self.prepared = false;
@@ -226,7 +291,6 @@ impl Deck {
         self.item = Item::default();
         self.status = Status::Idle;
         self.hush = None;
-        self.fail(reason, now);
     }
 
     pub(super) fn receive(&mut self, message: Message, now: Instant) {
@@ -235,6 +299,7 @@ impl Deck {
                 logged_in,
                 is_active,
             } => self.auth_changed(logged_in, is_active, now),
+            Message::DeviceChanged { is_active } => self.active_changed(is_active, now),
             Message::CommandResult { command } if command == "play" => {
                 self.unconfirmed_plays = self.unconfirmed_plays.saturating_sub(1);
             }
@@ -249,18 +314,24 @@ impl Deck {
                 if status == Status::Buffering {
                     self.moved();
                 }
+                self.note_idle(now);
                 self.settle(None, now);
             }
             Message::PlaybackState {
                 status,
                 item,
                 position,
+                is_active,
             } => {
                 self.status = status;
+                self.note_idle(now);
                 if let Some(item) = item.filter(|item| !item.uri.is_empty()) {
                     self.item = item;
                 }
                 self.settle(position, now);
+                if let Some(active) = is_active {
+                    self.active_changed(active, now);
+                }
             }
             Message::PositionSync { position } => self.settle(Some(position), now),
             Message::CommandResult { .. } | Message::Other => {}
@@ -269,10 +340,15 @@ impl Deck {
 
     /// Called a few times a second for what no message announces.
     pub(super) fn tick(&mut self, now: Instant) {
-        if let Some(from) = self.hush
+        let slept = self
+            .last_tick
+            .replace(now)
+            .map(|last| now.saturating_duration_since(last))
+            .filter(|gap| *gap > SLEEP_GAP);
+        if let Some((from, until)) = self.hush
             && now >= from
         {
-            if now >= from + HUSH_TIME {
+            if now >= until {
                 self.hush = None;
             } else if self.status == Status::Playing {
                 self.hush = None;
@@ -283,22 +359,41 @@ impl Deck {
         match &mut track.phase {
             Phase::Parked { .. } => {}
             Phase::Starting(starting) => {
-                if now >= starting.since + START_TIMEOUT {
+                starting.since += slept.unwrap_or_default();
+                let idle = starting
+                    .idle_since
+                    .is_some_and(|since| now >= since + IDLE_TIMEOUT);
+                let signed_out = !starting.sent && self.signed_in == Some(false);
+                if signed_out && now >= starting.since + SIGN_IN_TIMEOUT {
+                    self.fail(NOT_PAIRED, now);
+                } else if idle {
+                    self.did_not_start(now);
+                } else if now >= starting.since + START_TIMEOUT {
+                    self.failed_starts += 1;
                     self.fail("Soloist did not start the track", now);
                 } else {
                     self.settle(None, now);
                 }
             }
             Phase::Live(live) => {
+                if let Some(gap) = slept {
+                    live.at += gap;
+                    live.status_since += gap;
+                    self.send(Command::GetState);
+                    return;
+                }
                 let overdue = live
                     .duration_ms
                     .map_or(0, |end| live.projected(now).saturating_sub(end));
                 if live.status == Status::Buffering && now >= live.status_since + STALL_TIMEOUT {
                     self.fail("Soloist stopped loading the track", now);
-                } else if overdue >= 4 * END_WINDOW_MS {
+                } else if live
+                    .asked
+                    .is_some_and(|asked| overdue > 0 && now >= asked + ANSWER_TIMEOUT)
+                {
                     self.ended(now);
-                } else if overdue >= END_WINDOW_MS && !live.asked {
-                    live.asked = true;
+                } else if overdue >= END_WINDOW_MS && live.asked.is_none() {
+                    live.asked = Some(now);
                     self.send(Command::GetState);
                 } else if live.status == Status::Playing
                     && live.seek.is_none()
@@ -315,25 +410,38 @@ impl Deck {
 
     fn auth_changed(&mut self, signed_in: bool, active: bool, now: Instant) {
         let was_signed_in = self.signed_in.replace(signed_in) == Some(true);
-        self.active = active;
-        self.prepared &= active;
         if signed_in
             && !was_signed_in
             && let Some(volume) = self.volume
         {
             self.send(Command::SetVolume { volume });
         }
-        match self.track.as_ref().map(|track| &track.phase) {
-            Some(Phase::Starting(starting)) if !starting.sent => self.begin(now),
-            // Another device took over. Its music is left alone, and Play
-            // brings the track back here.
-            Some(Phase::Live(_)) if !active => self.let_go(now),
-            _ => {}
+        self.active_changed(active, now);
+        self.begin(now);
+    }
+
+    fn active_changed(&mut self, active: bool, now: Instant) {
+        self.active = active;
+        self.prepared &= active;
+        // Another device took over. Its music is left alone, and Play brings
+        // the track back here.
+        if !active
+            && matches!(
+                self.track,
+                Some(Track {
+                    phase: Phase::Live(_),
+                    ..
+                })
+            )
+        {
+            self.let_go(now);
         }
     }
 
     fn refused(&mut self, message: &str, now: Instant) {
         log::warn!("soloist: {message}");
+        // It may have been one of the shuffle and repeat commands.
+        self.prepared = false;
         if self.unconfirmed_plays > 0 {
             self.unconfirmed_plays -= 1;
             self.fail(&format!("Soloist: {message}"), now);
@@ -356,6 +464,7 @@ impl Deck {
             && starting.sent
         {
             starting.moved = true;
+            starting.idle_since = None;
             // "Playing" was said of the track before.
             self.status = Status::Buffering;
         }
@@ -365,30 +474,28 @@ impl Deck {
     fn start(&mut self, position_ms: u32, now: Instant) {
         self.hush = None;
         let Some(track) = &mut self.track else { return };
-        track.phase = Phase::Starting(Starting {
-            since: now,
-            position_ms,
-            sent: false,
-            moved: false,
-            then_pause: false,
-        });
-        if self.signed_in.is_some() {
-            self.begin(now);
-        } else {
+        track.phase = Phase::Starting(Starting::new(position_ms, now));
+        if self.reopen {
+            self.forget();
+            self.steps.push(Step::Reopen);
+        } else if self.signed_in.is_none() {
             self.steps.push(Step::Open);
         }
+        self.begin(now);
     }
 
-    /// Sends the start, now that Soloist is there to take it.
+    /// Sends a start that is waiting, if Soloist is there to take it.
     fn begin(&mut self, now: Instant) {
         if self.signed_in != Some(true) {
-            self.fail(NOT_PAIRED, now);
             return;
         }
         let Some(track) = &mut self.track else { return };
         let Phase::Starting(starting) = &mut track.phase else {
             return;
         };
+        if starting.sent {
+            return;
+        }
         starting.sent = true;
         starting.since = now;
         let uri = track.uri.clone();
@@ -410,7 +517,13 @@ impl Deck {
         match &mut track.phase {
             Phase::Parked { .. } => {}
             Phase::Starting(starting) => {
-                let ours = self.item.uri == track.uri || now >= starting.since + SETTLE_TIME;
+                if let Some(position) = position
+                    && starting.moved
+                {
+                    starting.heard = Some((position.ms(), now));
+                }
+                let replaced = self.item.uri != track.uri;
+                let ours = !replaced || now >= starting.since + SETTLE_TIME;
                 if self.unconfirmed_plays > 0
                     || !starting.moved
                     || self.status != Status::Playing
@@ -419,17 +532,26 @@ impl Deck {
                     return;
                 }
                 let (from, then_pause) = (starting.position_ms, starting.then_pause);
+                // It took a while to be sure of a replaced track, so it is
+                // already some way in.
+                let (position_ms, at) = starting
+                    .heard
+                    .filter(|_| replaced && from == 0)
+                    .unwrap_or((from, now));
+                self.failed_starts = 0;
                 track.phase = Phase::Live(Live {
                     since: now,
                     item: self.item.uri.clone(),
                     duration_ms: self.item.duration_ms(),
-                    position_ms: from,
-                    at: now,
+                    position_ms,
+                    at,
                     status: Status::Playing,
                     status_since: now,
                     seek: (from > 0).then_some((from, now)),
                     pausing: then_pause,
-                    asked: false,
+                    paused: false,
+                    resuming: false,
+                    asked: None,
                     reported_at: now,
                 });
                 let uri = track.uri.clone();
@@ -446,16 +568,15 @@ impl Deck {
             }
             Phase::Live(live) => {
                 if self.item.uri != live.item {
-                    if now < live.since + SETTLE_TIME {
+                    if live.near_end(now) || live.duration_ms.is_none() {
+                        self.ended(now);
+                    } else if now < live.since + SETTLE_TIME {
                         track.phase = Phase::Starting(Starting {
-                            since: live.since,
-                            position_ms: 0,
                             sent: true,
                             moved: true,
                             then_pause: live.pausing,
+                            ..Starting::new(live.seek.map_or(0, |(target, _)| target), live.since)
                         });
-                    } else if live.near_end(now) || live.duration_ms.is_none() {
-                        self.ended(now);
                     } else {
                         self.let_go(now);
                     }
@@ -474,11 +595,17 @@ impl Deck {
                             self.ended(now);
                             return;
                         }
+                        // Past the end: from before the computer slept.
+                        _ if live
+                            .duration_ms
+                            .is_some_and(|end| position > end.saturating_add(END_WINDOW_MS)) => {}
                         _ => {
                             live.seek = None;
                             live.position_ms = position;
                             live.at = now;
-                            live.asked = false;
+                            if !live.near_end(now) {
+                                live.asked = None;
+                            }
                         }
                     }
                 }
@@ -505,9 +632,18 @@ impl Deck {
         live.status_since = now;
         // The pause has shown; a resume may now come from anywhere.
         live.pausing &= status != Status::Paused;
+        let resumed_elsewhere = live.paused && !live.resuming;
+        match status {
+            Status::Playing => (live.paused, live.resuming) = (false, false),
+            Status::Paused => live.paused = true,
+            Status::Buffering | Status::Idle => {}
+        }
         let uri = track.uri.clone();
         match status {
             Status::Buffering => {}
+            Status::Playing if resumed_elsewhere => {
+                self.report(EngineEvent::Resumed { uri, position_ms });
+            }
             Status::Playing => self.report(EngineEvent::Playing { uri, position_ms }),
             Status::Paused | Status::Idle if over => self.ended(now),
             Status::Paused => self.report(EngineEvent::Paused { uri, position_ms }),
@@ -517,7 +653,7 @@ impl Deck {
 
     fn ended(&mut self, now: Instant) {
         if let Some(track) = self.track.take() {
-            self.hush = Some(now + NEXT_TRACK_GRACE);
+            self.hush = Some((now + NEXT_TRACK_GRACE, now + NEXT_TRACK_GRACE + HUSH_TIME));
             self.report(EngineEvent::Ended { uri: track.uri });
         }
     }
@@ -552,12 +688,49 @@ impl Deck {
         Some((track.uri.clone(), position_ms))
     }
 
-    /// Stops what Soloist plays, including a track that is still starting.
-    fn silence(&mut self, now: Instant) {
-        if self.unconfirmed_plays > 0 || matches!(self.status, Status::Playing | Status::Buffering)
-        {
+    fn is_starting(&self) -> bool {
+        matches!(
+            &self.track,
+            Some(Track {
+                phase: Phase::Starting(starting),
+                ..
+            }) if starting.sent
+        )
+    }
+
+    /// Stops what Soloist plays. A track that was still `starting` ignores
+    /// the pause, so it is waited for.
+    fn silence(&mut self, starting: bool, now: Instant) {
+        if starting || matches!(self.status, Status::Playing | Status::Buffering) {
             self.send(Command::Pause);
-            self.hush = Some(now + NEXT_TRACK_GRACE);
+            let time = if starting { START_TIMEOUT } else { HUSH_TIME };
+            self.hush = Some((now + NEXT_TRACK_GRACE, now + time));
+        }
+    }
+
+    /// Notes that Soloist answered the latest play command by falling idle.
+    fn note_idle(&mut self, now: Instant) {
+        if let Some(Track {
+            phase: Phase::Starting(starting),
+            ..
+        }) = &mut self.track
+        {
+            if self.status != Status::Idle {
+                starting.idle_since = None;
+            } else if starting.sent && self.unconfirmed_plays == 0 {
+                starting.idle_since.get_or_insert(now);
+            }
+        }
+    }
+
+    /// Lets the queue skip a track that cannot be played, but not without end.
+    fn did_not_start(&mut self, now: Instant) {
+        self.failed_starts += 1;
+        if self.failed_starts >= MAX_FAILED_STARTS {
+            self.fail(NOTHING_STARTS, now);
+        } else if let Some(track) = self.track.take() {
+            log::info!("soloist: could not start {}", track.uri);
+            self.report(EngineEvent::Unavailable { uri: track.uri });
         }
     }
 

@@ -9,7 +9,7 @@ mod tests;
 use std::{
     path::PathBuf,
     process::{ExitStatus, Stdio},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -24,7 +24,7 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message as Frame};
 
 use self::{
     deck::{Deck, Step},
-    protocol::Message,
+    protocol::{Clock, Message},
 };
 use super::EngineEvent;
 
@@ -32,6 +32,8 @@ use super::EngineEvent;
 const DEVICE_NAME: &str = "Windence";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TICK: Duration = Duration::from_millis(250);
+/// How long the program may take to end.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// The exit code of a build past its 90 days.
 const EXPIRED: i32 = 10;
 
@@ -46,6 +48,7 @@ enum Order {
     Seek(u32),
     SetVolume(u8),
     Stop,
+    GiveUp,
     Report(UnboundedSender<EngineEvent>),
 }
 
@@ -96,6 +99,10 @@ impl SoloistEngine {
         self.order(Order::Stop);
     }
 
+    pub(super) fn give_up(&self) {
+        self.order(Order::GiveUp);
+    }
+
     /// Reports from after the orders given so far.
     pub(super) fn events(&self) -> UnboundedReceiver<EngineEvent> {
         let (reports, events) = unbounded_channel();
@@ -122,6 +129,7 @@ enum Source {
 struct Link {
     socket: WebSocketStream<TcpStream>,
     program: Option<Program>,
+    clock: Clock,
 }
 
 struct Program {
@@ -147,10 +155,16 @@ impl Link {
             if let Some(program) = &mut program
                 && let Some(status) = program.child.try_wait()?
             {
-                return Err(anyhow!(exit_reason(status)));
+                return Err(anyhow!(exit_reason(status, true)));
             }
             match connect(port).await {
-                Ok(socket) => return Ok(Self { socket, program }),
+                Ok(socket) => {
+                    return Ok(Self {
+                        socket,
+                        program,
+                        clock: Clock::default(),
+                    });
+                }
                 Err(error) if Instant::now() >= deadline => {
                     return Err(error).context("Soloist does not answer");
                 }
@@ -159,21 +173,48 @@ impl Link {
         }
     }
 
-    /// The next message, or why there will be none.
-    async fn receive(&mut self) -> Result<Message> {
+    /// The next message, or `None` once the connection is gone.
+    async fn receive(&mut self) -> Option<Message> {
         loop {
             let frame = tokio::select! {
-                frame = self.socket.next() => frame,
-                status = exited(&mut self.program) => return Err(anyhow!(exit_reason(status?))),
+                frame = self.socket.next() => frame?,
+                _ = exited(&mut self.program) => return None,
             };
-            match frame.context("Soloist closed the connection")?? {
-                Frame::Text(text) => match serde_json::from_str(&text) {
-                    Ok(message) => return Ok(message),
+            match frame {
+                Ok(Frame::Text(text)) => match serde_json::from_str(&text) {
+                    Ok(mut message) => {
+                        let unix = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default();
+                        self.clock.update(&mut message, unix.as_secs_f64() * 1_000.);
+                        return Some(message);
+                    }
                     Err(error) => log::warn!("soloist: unreadable message: {error}"),
                 },
-                Frame::Close(_) => return Err(anyhow!("Soloist closed the connection")),
-                _ => {}
+                Ok(Frame::Close(_)) => return None,
+                Ok(_) => {}
+                Err(error) => {
+                    log::warn!("soloist: {error}");
+                    return None;
+                }
             }
+        }
+    }
+
+    /// Why the connection is gone. When the program ends, the socket often
+    /// breaks a moment before the exit shows, so this waits a little. It must
+    /// not be raced against a timer: starting over would start the wait over.
+    async fn why_lost(&mut self) -> &'static str {
+        match tokio::time::timeout(EXIT_TIMEOUT, exited(&mut self.program)).await {
+            Ok(Ok(status)) => exit_reason(status, false),
+            _ => "The connection to Soloist was lost",
+        }
+    }
+
+    /// Ends the program and waits until it has let go of its data folder.
+    async fn close(self) {
+        if let Some(mut program) = self.program {
+            let _ = tokio::time::timeout(EXIT_TIMEOUT, program.child.kill()).await;
         }
     }
 }
@@ -193,13 +234,12 @@ async fn exited(program: &mut Option<Program>) -> std::io::Result<ExitStatus> {
     }
 }
 
-fn exit_reason(status: ExitStatus) -> String {
+fn exit_reason(status: ExitStatus, at_start: bool) -> &'static str {
+    log::warn!("soloist: the program ended with {status}");
     match status.code() {
-        Some(EXPIRED) => {
-            "This version of Soloist has expired. Download the new one from Spotify".into()
-        }
-        Some(code) => format!("Soloist stopped with code {code}"),
-        None => "Soloist stopped".into(),
+        Some(EXPIRED) => "This version of Soloist has expired. Download the new one from Spotify",
+        _ if at_start => "Soloist did not start. Close any other Soloist that is running",
+        _ => "Soloist stopped",
     }
 }
 
@@ -300,17 +340,28 @@ async fn run(source: Source, mut orders: UnboundedReceiver<Order>) {
                 }
             }
             message = receive(&mut link) => match message {
-                Ok(message) => deck.receive(message, Instant::now()),
-                Err(error) => {
-                    log::warn!("soloist: {error:#}");
-                    link = None;
-                    deck.closed(&error.to_string(), Instant::now());
+                Some(message) => deck.receive(message, Instant::now()),
+                None => {
+                    if let Some(mut link) = link.take() {
+                        let reason = link.why_lost().await;
+                        link.close().await;
+                        deck.closed(reason, Instant::now());
+                    }
                 }
             },
             _ = ticks.tick() => deck.tick(Instant::now()),
         }
         for step in deck.take_steps() {
             match step {
+                Step::Reopen => {
+                    log::info!("soloist: starting afresh");
+                    if let Some(link) = link.take() {
+                        link.close().await;
+                    }
+                    if opening.is_none() {
+                        opening = Some(tokio::spawn(Link::open(source.clone())));
+                    }
+                }
                 Step::Open if link.is_none() && opening.is_none() => {
                     opening = Some(tokio::spawn(Link::open(source.clone())));
                 }
@@ -348,6 +399,7 @@ fn obey(order: Order, deck: &mut Deck, reports: &mut Vec<UnboundedSender<EngineE
         Order::Seek(position_ms) => deck.seek(position_ms, now),
         Order::SetVolume(volume) => deck.set_volume(volume),
         Order::Stop => deck.stop(now),
+        Order::GiveUp => deck.give_up(now),
         Order::Report(report) => {
             // A track that is not playing sends nothing by itself, so a new
             // listener is told where it stands.
@@ -366,7 +418,7 @@ async fn finished(opening: &mut Option<JoinHandle<Result<Link>>>) -> Result<Link
     }
 }
 
-async fn receive(link: &mut Option<Link>) -> Result<Message> {
+async fn receive(link: &mut Option<Link>) -> Option<Message> {
     match link {
         Some(link) => link.receive().await,
         None => std::future::pending().await,

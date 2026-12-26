@@ -548,6 +548,22 @@ fn unavailable_tracks_stay_out_of_history_and_successful_autoskips_are_recorded(
 }
 
 #[test]
+fn music_resumed_on_another_device_shows_as_playing_here() {
+    let mut fixture = Fixture::new(false);
+    let spotify_uri = track(0).spotify_uri.unwrap();
+    fixture.start_track(track(0));
+    fixture.playback_event(BackendEvent::Playing {
+        spotify_uri: spotify_uri.clone(),
+    });
+    fixture.playback_event(BackendEvent::Paused {
+        spotify_uri: spotify_uri.clone(),
+    });
+    fixture.update(|_, cx| assert!(!services::AppServices::player(cx).read(cx).playing()));
+    fixture.playback_event(BackendEvent::Resumed { spotify_uri });
+    fixture.update(|_, cx| assert!(services::AppServices::player(cx).read(cx).playing()));
+}
+
+#[test]
 fn pause_resume_reconnect_and_queue_edits_keep_one_history_entry_per_play() {
     let mut fixture = Fixture::new(false);
     let playing = || BackendEvent::Playing {

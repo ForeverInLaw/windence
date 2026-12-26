@@ -191,7 +191,10 @@ close any Soloist that is running, set `WINDENCE_SOLOIST` to the full path of
 - [ ] Pause for 30 minutes and resume. Do the same after the PC has slept.
 - [ ] Start another song on the phone. Windence shows a pause and does not
       fight it. Play brings its own track back.
-- [ ] Turn the network off and on. The app recovers and music can be resumed.
+- [ ] Pause and resume on the phone. Windence follows both.
+- [ ] A track that is not available is skipped after about two seconds.
+- [ ] Turn the network off and press Next until playback stops with a message.
+      Turn it on and press Play. Soloist starts afresh and the same track plays.
 - [ ] End `soloist.exe` in Task Manager. Windence says that it stopped, and
       Play starts it again at the same place.
 - [ ] Quit Windence, then end Windence in Task Manager. `soloist.exe` is gone

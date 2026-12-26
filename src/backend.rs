@@ -532,6 +532,10 @@ pub enum BackendEvent {
     Playing {
         spotify_uri: String,
     },
+    /// Music came back without the listener asking here.
+    Resumed {
+        spotify_uri: String,
+    },
     Loading {
         spotify_uri: String,
     },
@@ -2309,6 +2313,16 @@ impl Worker {
     /// does not apply — a paused restore — the dead current entry is noted
     /// so Resume can escape it.
     async fn skip_unavailable_track(&mut self, spotify_uri: &str) {
+        if self.connection.engine_is_offline() {
+            // Every track would fail now, so skipping would run through the
+            // whole queue.
+            self.stop_on_failure(spotify_uri.to_owned(), None, OFFLINE.to_owned());
+            return;
+        }
+        let _ = self.events.send(BackendEvent::TrackFailed {
+            spotify_uri: spotify_uri.to_owned(),
+            error: "Spotify cannot play this track".to_owned(),
+        });
         if !self.queue.should_auto_skip_unavailable(spotify_uri) {
             self.queue.note_unavailable_while_paused(spotify_uri);
             return;
@@ -2327,7 +2341,7 @@ impl Worker {
         }
         log::warn!("playback: stopping on {spotify_uri}: {reason}");
         if let Some(engine) = &self.connection.engine {
-            engine.stop();
+            engine.give_up();
         }
         self.queue.failed = true;
         self.queue.play_requested = false;
@@ -3896,6 +3910,16 @@ impl PlaybackConnection {
         false
     }
 
+    /// Whether an engine that plays on without a session is likely to be
+    /// without a network too.
+    fn engine_is_offline(&self) -> bool {
+        self.engine.as_ref().is_some_and(Engine::outlives_session)
+            && !self
+                .session
+                .as_ref()
+                .is_some_and(PlaybackSession::is_connected)
+    }
+
     fn disconnect(&mut self) {
         if let Some(engine) = self.engine.take() {
             engine.stop();
@@ -4672,6 +4696,7 @@ enum LoadFailure {
     },
 }
 
+const OFFLINE: &str = "No connection to Spotify. Try again when the internet is back";
 const KEY_REFUSED: &str = "Spotify won't let this account play music in Windence";
 
 /// Whether a load should be checked for a refused key. Once a track has
@@ -4687,7 +4712,9 @@ impl KeyCheck {
     fn observe(&mut self, event: &EngineEvent) -> Option<String> {
         match event {
             EngineEvent::Loading { uri } if !self.account_plays => return Some(uri.clone()),
-            EngineEvent::Playing { .. } | EngineEvent::Paused { .. } => self.account_plays = true,
+            EngineEvent::Playing { .. }
+            | EngineEvent::Resumed { .. }
+            | EngineEvent::Paused { .. } => self.account_plays = true,
             EngineEvent::Unavailable { .. } => self.account_plays = false,
             _ => {}
         }
@@ -4821,6 +4848,7 @@ fn observe_requested_positions(
         while let Some(event) = engine_events.recv().await {
             let (EngineEvent::Position { uri, position_ms }
             | EngineEvent::Playing { uri, position_ms }
+            | EngineEvent::Resumed { uri, position_ms }
             | EngineEvent::Paused { uri, position_ms }) = event
             else {
                 continue;
@@ -4853,6 +4881,10 @@ fn map_engine_event(
             let _ = event_sender.send(position(&uri, position_ms));
             Some(BackendEvent::Playing { spotify_uri: uri })
         }
+        EngineEvent::Resumed { uri, position_ms } => {
+            let _ = event_sender.send(position(&uri, position_ms));
+            Some(BackendEvent::Resumed { spotify_uri: uri })
+        }
         EngineEvent::Paused { uri, position_ms } => {
             let _ = event_sender.send(position(&uri, position_ms));
             Some(BackendEvent::Paused { spotify_uri: uri })
@@ -4860,23 +4892,21 @@ fn map_engine_event(
         EngineEvent::Position { uri, position_ms } => Some(position(&uri, position_ms)),
         EngineEvent::Ended { uri } => Some(BackendEvent::EndOfTrack { spotify_uri: uri }),
         EngineEvent::Unavailable { uri } => {
-            let _ = failures.send(LoadFailure::Unavailable(uri.clone()));
-            Some(BackendEvent::TrackFailed {
-                spotify_uri: uri,
-                error: "Spotify cannot play this track".to_owned(),
-            })
+            let _ = failures.send(LoadFailure::Unavailable(uri));
+            None
         }
         EngineEvent::Failed {
             uri,
             position_ms,
             reason,
         } => {
+            let shown = position(&uri, position_ms);
             let _ = failures.send(LoadFailure::Fatal {
                 uri,
                 position_ms: Some(position_ms),
                 reason,
             });
-            None
+            Some(shown)
         }
     }
 }

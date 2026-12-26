@@ -633,6 +633,17 @@ impl Player {
                     self.record_first_play(cx);
                 }
             }
+            BackendEvent::Resumed { spotify_uri } => {
+                // A click still on its way counts for more.
+                if self.restore.is_none()
+                    && !self.play_state_pending
+                    && self.live_track_matches(&spotify_uri)
+                {
+                    self.clock.set_playing(true, cx.background_executor().now());
+                    self.playing = true;
+                    self.loading = false;
+                }
+            }
             BackendEvent::Loading { spotify_uri } => {
                 if self.restore.is_none() && self.live_track_matches(&spotify_uri) {
                     self.clock
