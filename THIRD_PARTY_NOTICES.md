@@ -68,3 +68,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## audio_thread_priority
+
+The Windows build links
+[audio_thread_priority](https://github.com/mozilla/audio_thread_priority) by
+Mozilla, unmodified, to give the audio thread its priority. It is licensed
+under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/). Its source
+is available from that repository and from
+[crates.io](https://crates.io/crates/audio_thread_priority).

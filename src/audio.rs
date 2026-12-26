@@ -13,7 +13,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -21,8 +21,8 @@ use std::{
 
 use async_channel as async_chan;
 use cpal::{
-    DeviceId, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
-    SupportedStreamConfigRange,
+    BufferSize, DeviceId, ErrorKind, FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
+    SupportedStreamConfig, SupportedStreamConfigRange,
     traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _},
 };
 use librespot::playback::{
@@ -40,6 +40,9 @@ use rubato::{Fft, FixedSync, Resampler as _, audioadapter_buffers::direct::Inter
 
 /// How much audio waits between the sink and the device callback.
 const QUEUE_TARGET: Duration = Duration::from_millis(150);
+/// How much audio the device itself holds. By default Windows keeps only a
+/// few periods, so a callback that a busy CPU delays is heard as a click.
+const DEVICE_BUFFER: Duration = Duration::from_millis(100);
 const MAX_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const RESAMPLER_CHUNK_FRAMES: usize = 256;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -53,6 +56,8 @@ const DEVICE_POLL: Duration = Duration::from_secs(1);
 /// turned down as it goes; long enough that the device does not run dry
 /// between pieces.
 const NARRATION_CHUNK: Duration = Duration::from_millis(120);
+/// The shortest time between two log lines about the queue running dry.
+const STARVATION_LOG_INTERVAL: Duration = Duration::from_secs(5);
 /// Sample formats the sink can feed, most preferred first.
 const OUTPUT_FORMATS: [SampleFormat; 6] = [
     SampleFormat::F32,
@@ -83,12 +88,18 @@ fn samples_in(span: Duration) -> usize {
 /// Song samples arrive already turned down by the player's own mixer.
 /// Spoken lines do not pass through it, so `song_volume` is that same
 /// mixer's getter and the sink applies it to them itself. `interrupted`
-/// is how the listener cuts a line short.
+/// is how the listener cuts a line short. `silence_expected` is raised
+/// before a load or a seek, whose silence is not a playback fault.
+///
+/// Runs on the player's own thread, which also decodes, so this is where
+/// that thread gets its priority.
 pub fn open(
     narration: async_chan::Receiver<NarrationClip>,
     song_volume: Box<dyn VolumeGetter + Send>,
     interrupted: Arc<AtomicBool>,
+    silence_expected: Arc<AtomicBool>,
 ) -> Box<dyn Sink> {
+    raise_decoding_priority();
     Box::new(CpalSink {
         output: Output::open(),
         voice: Voice {
@@ -96,12 +107,73 @@ pub fn open(
             song_volume,
             interrupted,
         },
+        starvation: StarvationLog::new(silence_expected),
     })
 }
+
+/// Lets the current thread run ahead of ordinary work, so a busy CPU does
+/// not stop it from keeping the queue full.
+#[cfg(target_os = "windows")]
+fn raise_decoding_priority() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    };
+    // SAFETY: the pseudo handle always names the calling thread and needs
+    // no closing.
+    if let Err(error) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } {
+        log::warn!("could not raise the decoding thread priority: {error}");
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn raise_decoding_priority() {}
 
 struct CpalSink {
     output: Output,
     voice: Voice,
+    starvation: StarvationLog,
+}
+
+/// Collects the times the queue ran dry in the middle of playback, so the
+/// log can tell slow decoding or network from a late device callback.
+struct StarvationLog {
+    /// Raised by a load or a seek. The next silence is theirs and is not
+    /// counted. If they caused none, one later gap goes uncounted.
+    silence_expected: Arc<AtomicBool>,
+    gaps: u32,
+    silence: Duration,
+    reported: Option<Instant>,
+}
+
+impl StarvationLog {
+    fn new(silence_expected: Arc<AtomicBool>) -> Self {
+        Self {
+            silence_expected,
+            gaps: 0,
+            silence: Duration::ZERO,
+            reported: None,
+        }
+    }
+
+    /// Adds the silence heard since the last call. Returns the number of
+    /// gaps and their total length when it is time to log them.
+    fn record(&mut self, silence: Duration, now: Instant) -> Option<(u32, Duration)> {
+        if !silence.is_zero() && !self.silence_expected.swap(false, Ordering::Relaxed) {
+            self.gaps += 1;
+            self.silence += silence;
+        }
+        let too_soon = self
+            .reported
+            .is_some_and(|reported| now.duration_since(reported) < STARVATION_LOG_INTERVAL);
+        if self.gaps == 0 || too_soon {
+            return None;
+        }
+        self.reported = Some(now);
+        Some((
+            std::mem::take(&mut self.gaps),
+            std::mem::take(&mut self.silence),
+        ))
+    }
 }
 
 /// The DJ's side of the sink: lines waiting to be said, and what it takes
@@ -299,6 +371,10 @@ fn select_output_config(
     .or_else(|| select_nearest_config(configs))
 }
 
+fn device_buffer(sample_rate: u32) -> BufferSize {
+    BufferSize::Fixed((f64::from(sample_rate) * DEVICE_BUFFER.as_secs_f64()) as u32)
+}
+
 fn queue_capacity(sample_rate: u32, channels: u16) -> Result<usize, String> {
     let samples = u128::from(sample_rate) * QUEUE_TARGET.as_millis() / 1_000 * u128::from(channels);
     let samples = usize::try_from(samples)
@@ -333,7 +409,13 @@ fn map_output_channels(samples: Vec<f32>, output_channels: u16) -> Vec<f32> {
 
 fn playback_buffer(capacity: usize) -> (BufferWriter, BufferReader) {
     let (producer, consumer) = HeapRb::new(capacity).split();
-    (BufferWriter(producer), BufferReader(consumer))
+    (
+        BufferWriter(producer),
+        BufferReader {
+            queue: consumer,
+            primed: false,
+        },
+    )
 }
 
 struct BufferWriter(HeapProd<f32>);
@@ -378,21 +460,36 @@ impl BufferWriter {
     }
 }
 
-struct BufferReader(HeapCons<f32>);
+struct BufferReader {
+    queue: HeapCons<f32>,
+    /// Whether any audio has come through since the last clear. Silence
+    /// before that is the stream starting, not the queue running dry.
+    primed: bool,
+}
 
 impl BufferReader {
     fn clear(&mut self) {
-        self.0.clear();
+        self.queue.clear();
+        self.primed = false;
     }
 
     /// Fills the device's buffer, with silence once the queue runs dry.
-    fn fill_converted<T>(&mut self, output: &mut [T])
+    /// Returns how many samples were missing after playback had begun.
+    fn fill_converted<T>(&mut self, output: &mut [T]) -> usize
     where
         T: FromSample<f32> + SizedSample,
     {
+        let was_primed = self.primed;
+        let mut missing = 0;
         for sample in output {
-            *sample = T::from_sample(self.0.try_pop().unwrap_or(0.0));
+            let queued = self.queue.try_pop();
+            match queued {
+                Some(_) => self.primed = true,
+                None => missing += 1,
+            }
+            *sample = T::from_sample(queued.unwrap_or(0.0));
         }
+        if was_primed { missing } else { 0 }
     }
 }
 
@@ -488,9 +585,12 @@ struct Feed {
     writer: BufferWriter,
     converter: OutputConverter,
     output_channels: u16,
+    output_rate: u32,
     clear_requested: Arc<AtomicBool>,
     playing: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
+    /// Samples the callback had to replace with silence.
+    starved: Arc<AtomicUsize>,
 }
 
 impl Feed {
@@ -501,6 +601,14 @@ impl Feed {
             .map_err(SinkError::OnWrite)?;
         let samples = map_output_channels(samples, self.output_channels);
         self.writer.write_all(&samples, &self.playing, &self.failed)
+    }
+
+    /// How much silence the callback has played since the last call because
+    /// the queue was empty.
+    fn take_silence(&self) -> Duration {
+        let frames =
+            self.starved.swap(0, Ordering::Relaxed) / usize::from(self.output_channels.max(1));
+        Duration::from_secs_f64(frames as f64 / f64::from(self.output_rate))
     }
 }
 
@@ -588,6 +696,7 @@ impl Output {
             let _ = playback.stream.pause();
             return Err(error);
         }
+        feed.starved.store(0, Ordering::Relaxed);
         feed.playing.store(true, Ordering::Release);
         Ok(())
     }
@@ -623,7 +732,10 @@ impl Playback {
                     )
                 })?;
         let sample_format = output_config.sample_format();
-        let config = output_config.config();
+        let config = StreamConfig {
+            buffer_size: device_buffer(output_config.sample_rate()),
+            ..output_config.config()
+        };
         let capacity = queue_capacity(config.sample_rate, config.channels)
             .map_err(AudioOpenError::InvalidFormat)?;
         let converter = OutputConverter::new(SAMPLE_RATE, config.sample_rate)
@@ -632,6 +744,7 @@ impl Playback {
         let clear_requested = Arc::new(AtomicBool::new(true));
         let playing = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
+        let starved = Arc::new(AtomicUsize::new(0));
         let stream = match sample_format {
             SampleFormat::F32 => build_output_stream::<f32>(
                 &device,
@@ -639,6 +752,7 @@ impl Playback {
                 reader,
                 Arc::clone(&clear_requested),
                 Arc::clone(&failed),
+                Arc::clone(&starved),
             ),
             SampleFormat::I16 => build_output_stream::<i16>(
                 &device,
@@ -646,6 +760,7 @@ impl Playback {
                 reader,
                 Arc::clone(&clear_requested),
                 Arc::clone(&failed),
+                Arc::clone(&starved),
             ),
             SampleFormat::U16 => build_output_stream::<u16>(
                 &device,
@@ -653,6 +768,7 @@ impl Playback {
                 reader,
                 Arc::clone(&clear_requested),
                 Arc::clone(&failed),
+                Arc::clone(&starved),
             ),
             SampleFormat::I32 => build_output_stream::<i32>(
                 &device,
@@ -660,6 +776,7 @@ impl Playback {
                 reader,
                 Arc::clone(&clear_requested),
                 Arc::clone(&failed),
+                Arc::clone(&starved),
             ),
             SampleFormat::U32 => build_output_stream::<u32>(
                 &device,
@@ -667,6 +784,7 @@ impl Playback {
                 reader,
                 Arc::clone(&clear_requested),
                 Arc::clone(&failed),
+                Arc::clone(&starved),
             ),
             SampleFormat::F64 => build_output_stream::<f64>(
                 &device,
@@ -674,6 +792,7 @@ impl Playback {
                 reader,
                 Arc::clone(&clear_requested),
                 Arc::clone(&failed),
+                Arc::clone(&starved),
             ),
             _ => unreachable!("sample format was filtered above"),
         }?;
@@ -691,9 +810,11 @@ impl Playback {
                 writer,
                 converter,
                 output_channels: config.channels,
+                output_rate: config.sample_rate,
                 clear_requested,
                 playing,
                 failed,
+                starved,
             },
         })
     }
@@ -714,12 +835,23 @@ impl Playback {
     }
 }
 
+/// Whether an error only says the callback thread kept its normal priority.
+/// The stream still plays, so reopening it would only cut the sound. CPAL
+/// names this case by kind or, when its fallback fails too, only by message.
+fn is_priority_refusal(error: &cpal::Error) -> bool {
+    error.kind() == ErrorKind::RealtimeDenied
+        || error
+            .to_string()
+            .contains("Failed to promote audio thread to real-time priority")
+}
+
 fn build_output_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
     mut reader: BufferReader,
     clear_requested: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
+    starved: Arc<AtomicUsize>,
 ) -> Result<Stream, AudioOpenError>
 where
     T: FromSample<f32> + SizedSample,
@@ -732,9 +864,16 @@ where
                     reader.clear();
                     clear_requested.store(false, Ordering::Release);
                 }
-                reader.fill_converted(output);
+                let missing = reader.fill_converted(output);
+                if missing > 0 {
+                    starved.fetch_add(missing, Ordering::Relaxed);
+                }
             },
             move |error| {
+                if is_priority_refusal(&error) {
+                    log::warn!("audio output runs at normal priority: {error}");
+                    return;
+                }
                 log::warn!("audio output stream failed: {error}");
                 failed.store(true, Ordering::Release);
             },
@@ -760,7 +899,17 @@ impl CpalSink {
 
     fn write_packet(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
         let playback = self.output.playback_mut()?;
-        deliver(&self.voice, &mut playback.feed, packet, converter)
+        deliver(&self.voice, &mut playback.feed, packet, converter)?;
+        // Asked after the write, when the queue holds audio again and the
+        // gap is over.
+        let silence = playback.feed.take_silence();
+        if let Some((gaps, silence)) = self.starvation.record(silence, Instant::now()) {
+            log::warn!(
+                "audio queue ran dry {gaps} time(s), {} ms of silence",
+                silence.as_millis()
+            );
+        }
+        Ok(())
     }
 }
 
@@ -842,9 +991,11 @@ mod tests {
             writer,
             converter: OutputConverter::new(SAMPLE_RATE, SAMPLE_RATE).unwrap(),
             output_channels: 2,
+            output_rate: SAMPLE_RATE,
             clear_requested: Arc::new(AtomicBool::new(false)),
             playing: Arc::new(AtomicBool::new(true)),
             failed: Arc::new(AtomicBool::new(false)),
+            starved: Arc::new(AtomicUsize::new(0)),
         };
         (feed, reader)
     }
@@ -944,6 +1095,64 @@ mod tests {
         reader.clear();
 
         assert_eq!(queued(&mut reader, 2), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn only_silence_after_playback_began_counts_as_missing() {
+        let (mut writer, mut reader) = playback_buffer(4);
+        let mut output = [0.0_f32; 4];
+
+        assert_eq!(reader.fill_converted(&mut output), 0);
+        writer.write(&[0.25, -0.5]);
+        assert_eq!(reader.fill_converted(&mut output), 0);
+        writer.write(&[0.25, -0.5]);
+        assert_eq!(reader.fill_converted(&mut output), 2);
+
+        reader.clear();
+        assert_eq!(reader.fill_converted(&mut output), 0);
+    }
+
+    #[test]
+    fn gaps_are_logged_at_once_and_then_gathered() {
+        let mut log = StarvationLog::new(Arc::new(AtomicBool::new(false)));
+        let gap = Duration::from_millis(20);
+        let start = Instant::now();
+
+        assert_eq!(log.record(Duration::ZERO, start), None);
+        assert_eq!(log.record(gap, start), Some((1, gap)));
+        assert_eq!(log.record(gap, start), None);
+        assert_eq!(log.record(gap, start), None);
+        assert_eq!(
+            log.record(Duration::ZERO, start + STARVATION_LOG_INTERVAL),
+            Some((2, gap * 2))
+        );
+    }
+
+    #[test]
+    fn silence_from_a_load_or_seek_is_not_a_gap() {
+        let expected = Arc::new(AtomicBool::new(true));
+        let mut log = StarvationLog::new(Arc::clone(&expected));
+        let gap = Duration::from_millis(300);
+        let now = Instant::now();
+
+        assert_eq!(log.record(gap, now), None);
+        assert_eq!(log.record(gap, now), Some((1, gap)));
+    }
+
+    #[test]
+    fn a_refused_priority_is_not_a_stream_failure() {
+        let promotion = "Failed to promote audio thread to real-time priority: denied";
+
+        assert!(is_priority_refusal(&cpal::Error::new(
+            ErrorKind::RealtimeDenied
+        )));
+        assert!(is_priority_refusal(&cpal::Error::with_message(
+            ErrorKind::BackendError,
+            promotion
+        )));
+        assert!(!is_priority_refusal(&cpal::Error::new(
+            ErrorKind::DeviceNotAvailable
+        )));
     }
 
     #[test]
