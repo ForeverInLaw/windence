@@ -22,7 +22,10 @@ const LOG_FILES_KEPT: usize = 3;
 /// meant to be sent on when something goes wrong, so the token must not be
 /// in it. `RUST_LOG` still overrides this for anyone who needs the traffic
 /// and knows what the lines hold.
-const LOG_DEFAULT_FILTER: &str = "info,rspotify_http=warn";
+///
+/// The MP3 reader is held to errors: given a file it cannot decrypt, it warns
+/// about every few bytes and pushes all other lines out of the log.
+const LOG_DEFAULT_FILTER: &str = "info,rspotify_http=warn,symphonia_bundle_mp3=error";
 
 fn main() {
     init_logging();

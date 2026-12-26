@@ -14,9 +14,11 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use keyring::Entry;
 use librespot::{
     core::{
-        SpotifyId, SpotifyUri, authentication::Credentials, config::SessionConfig,
-        dealer::Subscription, dealer::protocol::Message as DealerMessage, session::Session,
+        SpotifyId, SpotifyUri, audio_key::AudioKeyError, authentication::Credentials,
+        config::SessionConfig, dealer::Subscription, dealer::protocol::Message as DealerMessage,
+        session::Session,
     },
+    metadata::audio::AudioItem,
     oauth::OAuthClientBuilder,
     playback::{
         SAMPLE_RATE,
@@ -355,6 +357,39 @@ impl Playback {
 
     pub fn events(&self) -> PlayerEventChannel {
         self.player.get_player_event_channel()
+    }
+
+    /// Asks Spotify for a track's key, only to learn whether it is refused. No
+    /// answer, or no way to ask, does not count as a refusal.
+    ///
+    /// librespot 0.8 reports a refused key as an ordinary unavailable track,
+    /// and only after it has downloaded the whole file. Replace this with its
+    /// own event once a release has one (librespot#1799).
+    pub(crate) async fn key_refused(&self, uri: SpotifyUri) -> bool {
+        if !matches!(uri, SpotifyUri::Track { .. }) {
+            return false;
+        }
+        let Ok(item) = AudioItem::get_file(&self.session, uri).await else {
+            return false;
+        };
+        // A track blocked in this country, or one replaced by another
+        // release, says nothing about the account.
+        if item.availability.is_err() {
+            return false;
+        }
+        let (Ok(track), Some(file)) = (
+            SpotifyId::try_from(&item.track_id),
+            item.files.values().next(),
+        ) else {
+            return false;
+        };
+        let answer = self.session.audio_key().request(track, *file).await;
+        answer.is_err_and(|error| {
+            matches!(
+                error.error.downcast_ref::<AudioKeyError>(),
+                Some(AudioKeyError::AesKey)
+            )
+        })
     }
 
     pub fn is_connected(&self) -> bool {

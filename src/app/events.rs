@@ -21,6 +21,10 @@ impl Workspace {
                 BackendEvent::TrackFailed { error, .. } => {
                     self.last_error = Some(error);
                 }
+                BackendEvent::KeyRefused { .. } => {
+                    self.last_error =
+                        Some("Spotify won't let this account play music in Windence".to_owned());
+                }
                 BackendEvent::RadioFailed { request_id, error } => {
                     if self.pending_radio_request == Some(request_id) {
                         self.pending_radio_request = None;

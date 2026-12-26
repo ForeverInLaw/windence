@@ -576,6 +576,11 @@ pub enum BackendEvent {
         error: String,
     },
     PlaybackFailed(String),
+    /// Spotify refused the key for the current track. The queue stays, and
+    /// Resume tries again.
+    KeyRefused {
+        spotify_uri: String,
+    },
     TrackFailed {
         spotify_uri: String,
         error: String,
@@ -1054,7 +1059,7 @@ async fn run(
         Ok(startup) => startup,
         Err(acknowledged) => return acknowledged,
     };
-    let (unavailable, mut unavailable_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (unavailable, mut unavailable_rx) = tokio::sync::mpsc::unbounded_channel::<LoadFailure>();
     let (connected, mut connected_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut worker = Worker::new(startup, events, unavailable, connected);
     if let Err(acknowledged) = worker.boot(&mut commands, &mut shutdown).await {
@@ -1130,8 +1135,12 @@ async fn run(
             }
             unavailable = unavailable_rx.recv() => {
                 // The worker holds a sender, so the channel never closes.
-                if let Some(spotify_uri) = unavailable {
-                    worker.skip_unavailable_track(&spotify_uri).await;
+                match unavailable {
+                    Some(LoadFailure::Unavailable(uri)) => {
+                        worker.skip_unavailable_track(&uri).await;
+                    }
+                    Some(LoadFailure::KeyRefused(uri)) => worker.stop_on_refused_key(uri),
+                    None => {}
                 }
                 continue;
             }
@@ -1166,7 +1175,7 @@ struct Worker {
     events: UnboundedSender<BackendEvent>,
     /// Reports unplayable tracks from the player observer, so a dead
     /// current entry can auto-skip to the next one.
-    unavailable: UnboundedSender<String>,
+    unavailable: UnboundedSender<LoadFailure>,
     /// Says that Spotify has issued a connection id, which is what a device
     /// state is tagged with: the first one is when Cadence can announce
     /// itself, and each later one follows a socket that reconnected.
@@ -1201,7 +1210,7 @@ impl Worker {
     fn new(
         startup: Startup,
         events: UnboundedSender<BackendEvent>,
-        unavailable: UnboundedSender<String>,
+        unavailable: UnboundedSender<LoadFailure>,
         connected: UnboundedSender<()>,
     ) -> Self {
         Self {
@@ -2027,6 +2036,7 @@ impl Worker {
         // The restore performed a fresh load; the ended special-casing must
         // not survive it, or seeks would be swallowed against a live player.
         self.queue.ended = false;
+        self.queue.key_refused = false;
         self.queue.play_requested = playing;
         self.queue.current_unavailable = false;
         self.queue.position_ms = position_ms;
@@ -2170,9 +2180,9 @@ impl Worker {
     }
 
     async fn resume(&mut self) -> Result<()> {
-        if self.queue.ended {
-            // play() is a no-op in librespot's EndOfTrack state: reload the
-            // current track at the seeker's position instead.
+        if self.queue.needs_reload() {
+            // play() is a no-op once librespot's player has ended or stopped:
+            // reload the current track at the seeker's position instead.
             let result = self
                 .queue
                 .index
@@ -2190,6 +2200,7 @@ impl Worker {
             match &result {
                 Ok(()) => {
                     self.queue.ended = false;
+                    self.queue.key_refused = false;
                     self.queue.play_requested = true;
                     self.queue.current_unavailable = false;
                     // Replaying the still-last track re-arms the prefetch a
@@ -2260,6 +2271,7 @@ impl Worker {
                 player.stop();
             }
             self.queue.ended = true;
+            self.queue.key_refused = false;
             self.queue.play_requested = false;
             self.queue.current_unavailable = false;
             self.queue.position_ms = 0;
@@ -2291,6 +2303,22 @@ impl Worker {
         if let Err(error) = self.next_track().await {
             send_error(&self.events, error);
         }
+    }
+
+    /// Stops on the current track when Spotify refuses its key. The refusal is
+    /// about the account, so the rest of the queue would fail the same way.
+    fn stop_on_refused_key(&mut self, spotify_uri: String) {
+        if self.queue.ended || self.queue.current_uri() != Some(spotify_uri.as_str()) {
+            return;
+        }
+        log::warn!("playback: Spotify refused the audio key for {spotify_uri}, stopping");
+        if let Some(player) = &self.connection.player {
+            player.stop();
+        }
+        self.queue.key_refused = true;
+        self.queue.play_requested = false;
+        let _ = self.events.send(BackendEvent::KeyRefused { spotify_uri });
+        self.report_playback(PutStateReason::PLAYER_STATE_CHANGED);
     }
 
     async fn previous_track(&mut self) -> Result<()> {
@@ -2336,6 +2364,7 @@ impl Worker {
         self.queue.index = Some(index);
         self.queue.position_ms = 0;
         self.queue.ended = false;
+        self.queue.key_refused = false;
         self.queue.current_unavailable = false;
         // Queue loads always start playing.
         self.queue.play_requested = true;
@@ -2353,9 +2382,9 @@ impl Worker {
     }
 
     async fn seek(&mut self, position_ms: u32, request_id: u64) -> Result<()> {
-        // While ended, seek() would be a no-op too; remember the position for
-        // the reload that Resume performs.
-        if !self.queue.ended {
+        // seek() would be a no-op then too; remember the position for the
+        // reload that Resume performs.
+        if !self.queue.needs_reload() {
             self.connected_player()
                 .map(|player| player.seek(position_ms))?;
         }
@@ -2586,6 +2615,7 @@ impl Worker {
         self.queue.index = None;
         // A fresh session must not inherit the ended special-casing.
         self.queue.ended = false;
+        self.queue.key_refused = false;
         // Offered history belongs to the signed-in account; the store copy
         // is cleared by the logout/config-reset flows.
         self.smart_shuffle_seen.clear();
@@ -3236,6 +3266,9 @@ struct PlayQueue {
     /// EndOfTrack, where play() and seek() are no-ops; only a fresh load
     /// leaves it, so Resume and Seek take different paths while this is set.
     ended: bool,
+    /// Spotify refused the current track's key and the player was stopped.
+    /// Only a fresh load leaves that state too.
+    key_refused: bool,
     /// Whether the live load was asked to start playing. An unavailable
     /// track auto-skips only then: a paused restore keeps its selection
     /// until the user acts, rather than bursting into the next track.
@@ -3259,11 +3292,17 @@ impl PlayQueue {
                 context_uri: None,
                 playback_id: String::new(),
                 ended: false,
+                key_refused: false,
                 play_requested: false,
                 current_unavailable: false,
             },
             None => Self::default(),
         }
+    }
+
+    /// Whether the player holds no track that play() or seek() could act on.
+    fn needs_reload(&self) -> bool {
+        self.ended || self.key_refused
     }
 
     /// The playing track's Spotify URI, if a track is current.
@@ -3808,7 +3847,7 @@ impl PlaybackConnection {
         &mut self,
         player: Playback,
         events: &UnboundedSender<BackendEvent>,
-        unavailable: &UnboundedSender<String>,
+        unavailable: &UnboundedSender<LoadFailure>,
         store: &BlockingStore,
     ) {
         abort_task(&mut self.observer);
@@ -3940,7 +3979,7 @@ impl PlaybackConnection {
         &mut self,
         reconnected: Finished<Result<Playback>>,
         events: &UnboundedSender<BackendEvent>,
-        unavailable: &UnboundedSender<String>,
+        unavailable: &UnboundedSender<LoadFailure>,
         store: &BlockingStore,
     ) -> bool {
         self.reconnect = None;
@@ -4533,19 +4572,77 @@ async fn logout_account(store: BlockingStore, spotify: Spotify) -> Result<()> {
     }
 }
 
+/// Why the player could not play a track, by its URI.
+#[derive(Debug, PartialEq)]
+enum LoadFailure {
+    Unavailable(String),
+    KeyRefused(String),
+}
+
+/// Whether a load should be checked for a refused key. Once a track has
+/// played, the account is known to get keys and nothing more is asked, until
+/// a track fails.
+#[derive(Default)]
+struct KeyCheck {
+    account_plays: bool,
+}
+
+impl KeyCheck {
+    /// Takes in one player event and returns the track to check, if any.
+    fn observe(&mut self, event: &PlayerEvent) -> Option<SpotifyUri> {
+        match event {
+            PlayerEvent::Loading { track_id, .. } if !self.account_plays => {
+                return Some(track_id.clone());
+            }
+            PlayerEvent::Playing { .. } | PlayerEvent::Paused { .. } => self.account_plays = true,
+            PlayerEvent::Unavailable { .. } => self.account_plays = false,
+            _ => {}
+        }
+        None
+    }
+}
+
 fn observe_playback(
     player: &Playback,
     events: &UnboundedSender<BackendEvent>,
-    unavailable: UnboundedSender<String>,
+    failures: UnboundedSender<LoadFailure>,
 ) -> tokio::task::JoinHandle<()> {
     let mut player_events = player.events();
     let event_sender = events.clone();
+    let playback = player.clone();
     tokio::spawn(async move {
-        while let Some(event) = player_events.recv().await {
-            if let Some(event) = map_player_event(event, &event_sender, &unavailable) {
+        let mut key_check = KeyCheck::default();
+        let mut asking = None;
+        loop {
+            let event = tokio::select! {
+                // A track that has just started settles the question, so its
+                // event is read before an answer that came at the same time.
+                biased;
+                event = player_events.recv() => event,
+                answer = finished(&mut asking) => {
+                    asking = None;
+                    if let Some(Ok((uri, true))) = answer {
+                        let _ = failures.send(LoadFailure::KeyRefused(uri));
+                    }
+                    continue;
+                }
+            };
+            let Some(event) = event else { break };
+            if let Some(track) = key_check.observe(&event) {
+                let playback = playback.clone();
+                abort_task(&mut asking);
+                asking = Some(tokio::spawn(async move {
+                    let uri = track.to_string();
+                    (uri, playback.key_refused(track).await)
+                }));
+            } else if key_check.account_plays {
+                abort_task(&mut asking);
+            }
+            if let Some(event) = map_player_event(event, &event_sender, &failures) {
                 let _ = event_sender.send(event);
             }
         }
+        abort_task(&mut asking);
     })
 }
 
@@ -4667,7 +4764,7 @@ fn observe_requested_positions(
 fn map_player_event(
     event: PlayerEvent,
     event_sender: &UnboundedSender<BackendEvent>,
-    unavailable: &UnboundedSender<String>,
+    unavailable: &UnboundedSender<LoadFailure>,
 ) -> Option<BackendEvent> {
     match event {
         PlayerEvent::Loading { track_id, .. } => Some(BackendEvent::Loading {
@@ -4709,7 +4806,7 @@ fn map_player_event(
             // The worker listens on its own channel so a dead current track
             // auto-skips; the UI only learns of the failure through
             // `TrackFailed`.
-            let _ = unavailable.send(spotify_uri.clone());
+            let _ = unavailable.send(LoadFailure::Unavailable(spotify_uri.clone()));
             Some(BackendEvent::TrackFailed {
                 spotify_uri,
                 error: "Spotify cannot play this track".to_owned(),
@@ -5194,6 +5291,74 @@ mod tests {
         // Nothing may advance once the queue has ended.
         queue.ended = true;
         assert!(!queue.should_auto_skip_unavailable("spotify:track:track-id"));
+    }
+
+    #[test]
+    fn keys_are_checked_until_a_track_plays_and_again_after_a_failure() {
+        use super::{KeyCheck, PlayerEvent, SpotifyUri};
+        let track_id = SpotifyUri::from_uri("spotify:track:4uLU6hMCjMI75M1A2tKUQC").unwrap();
+        let loading = PlayerEvent::Loading {
+            play_request_id: 1,
+            track_id: track_id.clone(),
+            position_ms: 0,
+        };
+        let playing = PlayerEvent::Playing {
+            play_request_id: 1,
+            track_id: track_id.clone(),
+            position_ms: 0,
+        };
+        let failed = PlayerEvent::Unavailable {
+            play_request_id: 1,
+            track_id: track_id.clone(),
+        };
+
+        let mut check = KeyCheck::default();
+        assert_eq!(check.observe(&loading), Some(track_id.clone()));
+        assert_eq!(check.observe(&playing), None);
+        assert_eq!(check.observe(&loading), None);
+        assert_eq!(check.observe(&failed), None);
+        assert_eq!(check.observe(&loading), Some(track_id));
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_stops_on_the_current_track_and_keeps_the_queue() {
+        let startup = super::Startup {
+            store: BlockingStore::from_store(Store::in_memory().unwrap()),
+            spotify: crate::spotify::Spotify::from_client_id(
+                "0123456789abcdef0123456789abcdef",
+                false,
+            )
+            .await
+            .unwrap(),
+            configuration: None,
+            playback_snapshot: None,
+            playback_credentials_invalidated: false,
+        };
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let (unavailable, _) = tokio::sync::mpsc::unbounded_channel();
+        let (connected, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut worker = super::Worker::new(startup, events, unavailable, connected);
+        worker.queue = PlayQueue {
+            tracks: vec![track(), track()],
+            index: Some(0),
+            play_requested: true,
+            ..PlayQueue::default()
+        };
+
+        // An answer about a track the queue has already left changes nothing.
+        worker.stop_on_refused_key("spotify:track:other".to_owned());
+        assert!(!worker.queue.needs_reload());
+        assert!(received.try_recv().is_err());
+
+        worker.stop_on_refused_key("spotify:track:track-id".to_owned());
+        assert!(worker.queue.needs_reload());
+        assert!(!worker.queue.play_requested);
+        assert_eq!(worker.queue.index, Some(0));
+        assert_eq!(worker.queue.tracks.len(), 2);
+        assert!(matches!(
+            received.try_recv(),
+            Ok(BackendEvent::KeyRefused { spotify_uri }) if spotify_uri == "spotify:track:track-id"
+        ));
     }
 
     #[test]

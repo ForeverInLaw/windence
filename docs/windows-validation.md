@@ -174,6 +174,9 @@ survive. Older comparison artifacts keep their original Cadence filenames.
       build, and play music for 10 minutes. There are no audible gaps and the
       log has no "audio queue ran dry" line. If gaps are heard without that
       line, the device callback was late. With it, decoding or the network was.
+- [ ] With an account that Spotify refuses audio keys, press Play. Windence
+      stops on that track within a few seconds, shows a message and keeps the
+      queue. Play tries the same track again.
 
 ## Appearance comparison
 
