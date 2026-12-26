@@ -314,3 +314,19 @@ fn a_confirmation_over_the_radio_pending_banner_is_timed_and_not_resurrected() {
     fixture.radio_event(BackendEvent::RadioStarted { request_id });
     assert_eq!(fixture.banner_label(), None);
 }
+
+/// Playback has stopped for a reason the listener cannot see anywhere else,
+/// so a refused key puts up a notice that stays.
+#[test]
+fn a_refused_key_puts_up_a_notice_that_stays() {
+    let mut fixture = Fixture::new();
+    fixture.workspace(|workspace, _, cx| {
+        let spotify_uri = "spotify:track:one".to_owned();
+        workspace.handle_backend_events(vec![BackendEvent::KeyRefused { spotify_uri }], cx);
+    });
+    fixture.cx.advance_clock(NOTICE_CONFIRMATION_LIFETIME);
+    assert_eq!(
+        fixture.banner_label().as_deref(),
+        Some("Spotify won't let this account play music in Windence")
+    );
+}
