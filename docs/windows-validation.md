@@ -178,6 +178,26 @@ survive. Older comparison artifacts keep their original Cadence filenames.
       stops on that track within a few seconds, shows a message and keeps the
       queue. Play tries the same track again.
 
+## Soloist
+
+Soloist has no setting yet. Save its key with `soloist.exe setup-api-key`,
+close any Soloist that is running, set `WINDENCE_SOLOIST` to the full path of
+`soloist.exe` and start Windence. Choose Windence in the Spotify app once.
+
+- [ ] A playlist plays through at least 20 tracks by itself. Each track ends
+      once, the next one is the next in the queue, and no other song is heard.
+- [ ] Ten quick skips end on the right track. Seek, pause, volume and Play
+      next work. Shuffle and repeat set in the Spotify app do not matter.
+- [ ] Pause for 30 minutes and resume. Do the same after the PC has slept.
+- [ ] Start another song on the phone. Windence shows a pause and does not
+      fight it. Play brings its own track back.
+- [ ] Turn the network off and on. The app recovers and music can be resumed.
+- [ ] End `soloist.exe` in Task Manager. Windence says that it stopped, and
+      Play starts it again at the same place.
+- [ ] Quit Windence, then end Windence in Task Manager. `soloist.exe` is gone
+      both times.
+- [ ] A song appears once in the Spotify listening history.
+
 ## Appearance comparison
 
 Compare baseline and final builds at the same window size, theme and DPI.

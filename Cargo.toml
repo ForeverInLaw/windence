@@ -56,7 +56,9 @@ sha1 = "0.10"
 cpal = "0.18"
 ringbuf = "0.5"
 rubato = "5"
-tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.53", features = ["macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+# Talks to Soloist on this computer. Same version librespot already builds.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 url = "2.5"
 souvlaki = { version = "0.8.3", default-features = false }
 log = "0.4.33"
@@ -75,7 +77,7 @@ objc = "0.2"
 # `realtime` registers the audio callback thread with MMCSS, the Windows
 # scheduler for media, so it keeps running when the CPU is full.
 cpal = { version = "0.18", features = ["realtime"] }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 souvlaki = { version = "0.8.3", default-features = false, features = ["use_dbus"] }

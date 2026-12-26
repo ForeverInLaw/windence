@@ -11,15 +11,13 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::StreamExt as _;
-use librespot::{
-    core::SpotifyUri, playback::player::PlayerEvent, protocol::connect::PutStateReason,
-};
+use librespot::{core::SpotifyUri, protocol::connect::PutStateReason};
 use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender};
 
 use crate::{
     audio::NarrationClip,
     connect, dj,
-    engine::LibrespotEngine,
+    engine::{Engine, EngineEvent, EngineEvents, LibrespotEngine},
     library_index::{self, LibraryIndex, RootlistScan},
     listening::{EndReason, Meter, PlayContext, Reporter},
     model::{Album, Artist, HomeFeed, HomeShelfPage, ListedTrack, Playlist, Track, UserProfile},
@@ -577,10 +575,11 @@ pub enum BackendEvent {
         error: String,
     },
     PlaybackFailed(String),
-    /// Spotify refused the key for the current track. The queue stays, and
+    /// Playback cannot go on, whatever the track. The queue stays, and
     /// Resume tries again.
-    KeyRefused {
+    PlaybackStopped {
         spotify_uri: String,
+        reason: String,
     },
     TrackFailed {
         spotify_uri: String,
@@ -1140,7 +1139,9 @@ async fn run(
                     Some(LoadFailure::Unavailable(uri)) => {
                         worker.skip_unavailable_track(&uri).await;
                     }
-                    Some(LoadFailure::KeyRefused(uri)) => worker.stop_on_refused_key(uri),
+                    Some(LoadFailure::Fatal { uri, position_ms, reason }) => {
+                        worker.stop_on_failure(uri, position_ms, reason);
+                    }
                     None => {}
                 }
                 continue;
@@ -1718,6 +1719,14 @@ impl Worker {
                 track_uri: report.track_uri.clone(),
                 context_uri: report.context_uri.clone(),
             }));
+        if self
+            .connection
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.reported_by_us().is_none())
+        {
+            return;
+        }
         tokio::spawn(async move {
             if let Err(error) = playback.report_state(report.as_ref(), reason).await {
                 log::warn!("connect: could not report what is playing: {error:#}");
@@ -2041,7 +2050,7 @@ impl Worker {
         // The restore performed a fresh load; the ended special-casing must
         // not survive it, or seeks would be swallowed against a live player.
         self.queue.ended = false;
-        self.queue.key_refused = false;
+        self.queue.failed = false;
         self.queue.play_requested = playing;
         self.queue.current_unavailable = false;
         self.queue.position_ms = position_ms;
@@ -2205,7 +2214,7 @@ impl Worker {
             match &result {
                 Ok(()) => {
                     self.queue.ended = false;
-                    self.queue.key_refused = false;
+                    self.queue.failed = false;
                     self.queue.play_requested = true;
                     self.queue.current_unavailable = false;
                     // Replaying the still-last track re-arms the prefetch a
@@ -2276,7 +2285,7 @@ impl Worker {
                 engine.stop();
             }
             self.queue.ended = true;
-            self.queue.key_refused = false;
+            self.queue.failed = false;
             self.queue.play_requested = false;
             self.queue.current_unavailable = false;
             self.queue.position_ms = 0;
@@ -2310,19 +2319,25 @@ impl Worker {
         }
     }
 
-    /// Stops on the current track when Spotify refuses its key. The refusal is
-    /// about the account, so the rest of the queue would fail the same way.
-    fn stop_on_refused_key(&mut self, spotify_uri: String) {
+    /// Stops on the current track when nothing else in the queue would play
+    /// either.
+    fn stop_on_failure(&mut self, spotify_uri: String, position_ms: Option<u32>, reason: String) {
         if self.queue.ended || self.queue.current_uri() != Some(spotify_uri.as_str()) {
             return;
         }
-        log::warn!("playback: Spotify refused the audio key for {spotify_uri}, stopping");
+        log::warn!("playback: stopping on {spotify_uri}: {reason}");
         if let Some(engine) = &self.connection.engine {
             engine.stop();
         }
-        self.queue.key_refused = true;
+        self.queue.failed = true;
         self.queue.play_requested = false;
-        let _ = self.events.send(BackendEvent::KeyRefused { spotify_uri });
+        if let Some(position_ms) = position_ms {
+            self.queue.position_ms = position_ms;
+        }
+        let _ = self.events.send(BackendEvent::PlaybackStopped {
+            spotify_uri,
+            reason,
+        });
         self.report_playback(PutStateReason::PLAYER_STATE_CHANGED);
     }
 
@@ -2369,7 +2384,7 @@ impl Worker {
         self.queue.index = Some(index);
         self.queue.position_ms = 0;
         self.queue.ended = false;
-        self.queue.key_refused = false;
+        self.queue.failed = false;
         self.queue.current_unavailable = false;
         // Queue loads always start playing.
         self.queue.play_requested = true;
@@ -2620,7 +2635,7 @@ impl Worker {
         self.queue.index = None;
         // A fresh session must not inherit the ended special-casing.
         self.queue.ended = false;
-        self.queue.key_refused = false;
+        self.queue.failed = false;
         // Offered history belongs to the signed-in account; the store copy
         // is cleared by the logout/config-reset flows.
         self.smart_shuffle_seen.clear();
@@ -2791,6 +2806,9 @@ impl Worker {
 
     /// Synthesizes what the DJ opens a starting station with, if anything.
     async fn opening_line(&self, stretch: &DjStretch) -> Option<NarrationClip> {
+        if !self.can_narrate() {
+            return None;
+        }
         let uri = stretch.tracks.first()?.spotify_uri.as_deref()?;
         let line = stretch.lines.get(uri)?.line(false)?;
         match self.connected_session().ok()?.synthesize(line).await {
@@ -2849,7 +2867,7 @@ impl Worker {
     /// one plays. Without this the voice would arrive after the music has
     /// already started.
     fn prepare_next_line(&mut self, index: usize) {
-        if !self.dj.playing || self.dj.voice.is_some() {
+        if !self.dj.playing || self.dj.voice.is_some() || !self.can_narrate() {
             return;
         }
         let Some(uri) = self
@@ -3235,7 +3253,11 @@ impl Worker {
             .context("Spotify playback is not connected")
     }
 
-    fn connected_engine(&self) -> Result<&LibrespotEngine> {
+    fn can_narrate(&self) -> bool {
+        self.connected_engine().is_ok_and(Engine::can_narrate)
+    }
+
+    fn connected_engine(&self) -> Result<&Engine> {
         self.connection
             .engine
             .as_ref()
@@ -3278,9 +3300,9 @@ struct PlayQueue {
     /// EndOfTrack, where play() and seek() are no-ops; only a fresh load
     /// leaves it, so Resume and Seek take different paths while this is set.
     ended: bool,
-    /// Spotify refused the current track's key and the player was stopped.
-    /// Only a fresh load leaves that state too.
-    key_refused: bool,
+    /// The engine could not go on and was stopped. Only a fresh load leaves
+    /// that state too.
+    failed: bool,
     /// Whether the live load was asked to start playing. An unavailable
     /// track auto-skips only then: a paused restore keeps its selection
     /// until the user acts, rather than bursting into the next track.
@@ -3304,7 +3326,7 @@ impl PlayQueue {
                 context_uri: None,
                 playback_id: String::new(),
                 ended: false,
-                key_refused: false,
+                failed: false,
                 play_requested: false,
                 current_unavailable: false,
             },
@@ -3314,7 +3336,7 @@ impl PlayQueue {
 
     /// Whether the player holds no track that play() or seek() could act on.
     fn needs_reload(&self) -> bool {
-        self.ended || self.key_refused
+        self.ended || self.failed
     }
 
     /// The playing track's Spotify URI, if a track is current.
@@ -3815,13 +3837,20 @@ fn connect_settlement(pending: Option<PendingPlay>, connect_restoring: bool) -> 
 /// A fresh session with the engine that plays through it.
 struct Connected {
     session: PlaybackSession,
-    engine: LibrespotEngine,
+    engine: Engine,
 }
 
 impl Connected {
-    async fn open(session: impl Future<Output = Result<PlaybackSession>>) -> Result<Self> {
+    /// `running` is an engine that outlived the session before.
+    async fn open(
+        session: impl Future<Output = Result<PlaybackSession>>,
+        running: Option<Engine>,
+    ) -> Result<Self> {
         let session = session.await?;
-        let engine = LibrespotEngine::start(session.librespot())?;
+        let engine = match running {
+            Some(engine) => engine,
+            None => Engine::start(&session)?,
+        };
         Ok(Self { session, engine })
     }
 }
@@ -3831,7 +3860,7 @@ impl Connected {
 #[derive(Default)]
 struct PlaybackConnection {
     session: Option<PlaybackSession>,
-    engine: Option<LibrespotEngine>,
+    engine: Option<Engine>,
     observer: Option<tokio::task::JoinHandle<()>>,
     position_observer: Option<tokio::task::JoinHandle<()>>,
     listens: Option<ListenObserver>,
@@ -3856,6 +3885,17 @@ impl Drop for PlaybackConnection {
 }
 
 impl PlaybackConnection {
+    /// Lets go of a session that was lost. An engine that does not need it
+    /// plays on; says whether there is one.
+    fn lose_session(&mut self) -> bool {
+        if self.engine.as_ref().is_some_and(Engine::outlives_session) {
+            self.session = None;
+            return true;
+        }
+        self.disconnect();
+        false
+    }
+
     fn disconnect(&mut self) {
         if let Some(engine) = self.engine.take() {
             engine.stop();
@@ -3880,16 +3920,20 @@ impl PlaybackConnection {
         store: &BlockingStore,
     ) {
         let Connected { session, engine } = connected;
-        abort_task(&mut self.observer);
-        abort_task(&mut self.position_observer);
-        self.observer = Some(observe_playback(&engine, events, unavailable.clone()));
+        if self.engine.is_none() {
+            abort_task(&mut self.observer);
+            abort_task(&mut self.position_observer);
+            self.observer = Some(observe_playback(&engine, events, unavailable.clone()));
+        }
         self.abort_listens();
-        self.listens = Some(observe_listens(
-            &engine,
-            session.clone(),
-            store.clone(),
-            self.play_context.subscribe(),
-        ));
+        self.listens = engine.reported_by_us().map(|engine| {
+            observe_listens(
+                engine,
+                session.clone(),
+                store.clone(),
+                self.play_context.subscribe(),
+            )
+        });
         self.session = Some(session);
         self.engine = Some(engine);
     }
@@ -3930,7 +3974,7 @@ impl PlaybackConnection {
     /// `fail_pending_play`: "the connection itself failed" covers a failed
     /// recovery attempt, matching upstream's cadence semantics.
     fn is_connecting(&self) -> bool {
-        self.session.is_none() && (self.connect.is_some() || self.reconnect.is_some())
+        self.engine.is_none() && (self.connect.is_some() || self.reconnect.is_some())
     }
 
     /// Holds a play until the in-flight connection finishes, replacing any
@@ -3973,10 +4017,10 @@ impl PlaybackConnection {
         self.abort_attempts();
         self.reconnect_pending = false;
         self.disconnect();
-        self.connect = Some(tokio::spawn(Connected::open(PlaybackSession::connect(
-            request.load_saved_token,
-            request.authorization,
-        ))));
+        self.connect = Some(tokio::spawn(Connected::open(
+            PlaybackSession::connect(request.load_saved_token, request.authorization),
+            None,
+        )));
     }
 
     /// Starts a reconnect attempt when the session dropped, unless one is
@@ -3993,10 +4037,12 @@ impl PlaybackConnection {
         self.reconnect_pending = true;
         if self.reconnect.is_none() {
             log::info!("playback: connection lost, reconnecting");
-            self.disconnect();
-            let _ = events.send(BackendEvent::PlaybackReconnecting);
+            if !self.lose_session() {
+                let _ = events.send(BackendEvent::PlaybackReconnecting);
+            }
+            let running = self.engine.clone();
             self.reconnect = Some(tokio::spawn(async {
-                let connected = Connected::open(PlaybackSession::reconnect());
+                let connected = Connected::open(PlaybackSession::reconnect(), running);
                 tokio::time::timeout(Duration::from_secs(15), connected)
                     .await
                     .context("Spotify playback reconnection timed out")?
@@ -4019,17 +4065,22 @@ impl PlaybackConnection {
         match reconnected {
             Some(Ok(Ok(connected))) => {
                 log::info!("playback: reconnected");
+                let played_on = self.engine.is_some();
                 self.adopt(connected, events, unavailable, store);
                 self.reconnect_pending = false;
-                let _ = events.send(BackendEvent::PlaybackReconnected);
+                if !played_on {
+                    let _ = events.send(BackendEvent::PlaybackReconnected);
+                }
                 return true;
             }
             Some(Ok(Err(error))) => {
                 log::warn!("playback: reconnect attempt failed: {error}");
                 self.fail_pending_play(&error, events);
-                let _ = events.send(BackendEvent::PlaybackFailed(format!(
-                    "Spotify playback disconnected; reconnecting: {error}"
-                )));
+                if self.engine.is_none() {
+                    let _ = events.send(BackendEvent::PlaybackFailed(format!(
+                        "Spotify playback disconnected; reconnecting: {error}"
+                    )));
+                }
             }
             Some(Err(error)) => send_error(events, error),
             None => {}
@@ -4612,8 +4663,16 @@ async fn logout_account(store: BlockingStore, spotify: Spotify) -> Result<()> {
 #[derive(Debug, PartialEq)]
 enum LoadFailure {
     Unavailable(String),
-    KeyRefused(String),
+    /// Nothing else would play either. `position_ms` is where the track got
+    /// to, if it had started.
+    Fatal {
+        uri: String,
+        position_ms: Option<u32>,
+        reason: String,
+    },
 }
+
+const KEY_REFUSED: &str = "Spotify won't let this account play music in Windence";
 
 /// Whether a load should be checked for a refused key. Once a track has
 /// played, the account is known to get keys and nothing more is asked, until
@@ -4624,14 +4683,12 @@ struct KeyCheck {
 }
 
 impl KeyCheck {
-    /// Takes in one player event and returns the track to check, if any.
-    fn observe(&mut self, event: &PlayerEvent) -> Option<SpotifyUri> {
+    /// Takes in one event and returns the track to check, if any.
+    fn observe(&mut self, event: &EngineEvent) -> Option<String> {
         match event {
-            PlayerEvent::Loading { track_id, .. } if !self.account_plays => {
-                return Some(track_id.clone());
-            }
-            PlayerEvent::Playing { .. } | PlayerEvent::Paused { .. } => self.account_plays = true,
-            PlayerEvent::Unavailable { .. } => self.account_plays = false,
+            EngineEvent::Loading { uri } if !self.account_plays => return Some(uri.clone()),
+            EngineEvent::Playing { .. } | EngineEvent::Paused { .. } => self.account_plays = true,
+            EngineEvent::Unavailable { .. } => self.account_plays = false,
             _ => {}
         }
         None
@@ -4639,11 +4696,11 @@ impl KeyCheck {
 }
 
 fn observe_playback(
-    engine: &LibrespotEngine,
+    engine: &Engine,
     events: &UnboundedSender<BackendEvent>,
     failures: UnboundedSender<LoadFailure>,
 ) -> tokio::task::JoinHandle<()> {
-    let mut player_events = engine.events();
+    let mut engine_events = engine.events();
     let event_sender = events.clone();
     let engine = engine.clone();
     tokio::spawn(async move {
@@ -4654,11 +4711,15 @@ fn observe_playback(
                 // A track that has just started settles the question, so its
                 // event is read before an answer that came at the same time.
                 biased;
-                event = player_events.recv() => event,
+                event = engine_events.recv() => event,
                 answer = finished(&mut asking) => {
                     asking = None;
                     if let Some(Ok((uri, true))) = answer {
-                        let _ = failures.send(LoadFailure::KeyRefused(uri));
+                        let _ = failures.send(LoadFailure::Fatal {
+                            uri,
+                            position_ms: None,
+                            reason: KEY_REFUSED.to_owned(),
+                        });
                     }
                     continue;
                 }
@@ -4668,13 +4729,13 @@ fn observe_playback(
                 let engine = engine.clone();
                 abort_task(&mut asking);
                 asking = Some(tokio::spawn(async move {
-                    let uri = track.to_string();
-                    (uri, engine.key_refused(track).await)
+                    let refused = engine.key_refused(&track).await;
+                    (track, refused)
                 }));
             } else if key_check.account_plays {
                 abort_task(&mut asking);
             }
-            if let Some(event) = map_player_event(event, &event_sender, &failures) {
+            if let Some(event) = map_engine_event(event, &event_sender, &failures) {
                 let _ = event_sender.send(event);
             }
         }
@@ -4752,42 +4813,20 @@ fn observe_listens(
 /// Keeps the main subscription's state and failure events intact while replacing
 /// only the position source after a seek or restore.
 fn observe_requested_positions(
-    mut player_events: UnboundedReceiver<PlayerEvent>,
+    mut engine_events: EngineEvents,
     request_id: u64,
     events: UnboundedSender<BackendEvent>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(event) = player_events.recv().await {
-            let (track_id, position_ms) = match event {
-                PlayerEvent::PositionChanged {
-                    track_id,
-                    position_ms,
-                    ..
-                }
-                | PlayerEvent::PositionCorrection {
-                    track_id,
-                    position_ms,
-                    ..
-                }
-                | PlayerEvent::Seeked {
-                    track_id,
-                    position_ms,
-                    ..
-                }
-                | PlayerEvent::Playing {
-                    track_id,
-                    position_ms,
-                    ..
-                }
-                | PlayerEvent::Paused {
-                    track_id,
-                    position_ms,
-                    ..
-                } => (track_id, position_ms),
-                _ => continue,
+        while let Some(event) = engine_events.recv().await {
+            let (EngineEvent::Position { uri, position_ms }
+            | EngineEvent::Playing { uri, position_ms }
+            | EngineEvent::Paused { uri, position_ms }) = event
+            else {
+                continue;
             };
             let _ = events.send(BackendEvent::PositionChanged {
-                spotify_uri: track_id.to_string(),
+                spotify_uri: uri,
                 position_ms,
                 request_id: Some(request_id),
             });
@@ -4795,85 +4834,56 @@ fn observe_requested_positions(
     })
 }
 
-/// Maps one raw player event to the backend event that carries the same
-/// information, if any.
-fn map_player_event(
-    event: PlayerEvent,
+/// Maps one engine event to the backend event that carries the same
+/// information, if any. Failures also go to the worker on their own channel:
+/// it is the one that skips the track or stops.
+fn map_engine_event(
+    event: EngineEvent,
     event_sender: &UnboundedSender<BackendEvent>,
-    unavailable: &UnboundedSender<LoadFailure>,
+    failures: &UnboundedSender<LoadFailure>,
 ) -> Option<BackendEvent> {
+    let position = |uri: &str, position_ms| BackendEvent::PositionChanged {
+        spotify_uri: uri.to_owned(),
+        position_ms,
+        request_id: None,
+    };
     match event {
-        PlayerEvent::Loading { track_id, .. } => Some(BackendEvent::Loading {
-            spotify_uri: track_id.to_string(),
-        }),
-        PlayerEvent::Playing {
-            track_id,
-            position_ms,
-            ..
-        } => {
-            let _ = event_sender.send(BackendEvent::PositionChanged {
-                spotify_uri: track_id.to_string(),
-                position_ms,
-                request_id: None,
-            });
-            Some(BackendEvent::Playing {
-                spotify_uri: track_id.to_string(),
-            })
+        EngineEvent::Loading { uri } => Some(BackendEvent::Loading { spotify_uri: uri }),
+        EngineEvent::Playing { uri, position_ms } => {
+            let _ = event_sender.send(position(&uri, position_ms));
+            Some(BackendEvent::Playing { spotify_uri: uri })
         }
-        PlayerEvent::Paused {
-            track_id,
-            position_ms,
-            ..
-        } => {
-            let _ = event_sender.send(BackendEvent::PositionChanged {
-                spotify_uri: track_id.to_string(),
-                position_ms,
-                request_id: None,
-            });
-            Some(BackendEvent::Paused {
-                spotify_uri: track_id.to_string(),
-            })
+        EngineEvent::Paused { uri, position_ms } => {
+            let _ = event_sender.send(position(&uri, position_ms));
+            Some(BackendEvent::Paused { spotify_uri: uri })
         }
-        PlayerEvent::EndOfTrack { track_id, .. } => Some(BackendEvent::EndOfTrack {
-            spotify_uri: track_id.to_string(),
-        }),
-        PlayerEvent::Unavailable { track_id, .. } => {
-            let spotify_uri = track_id.to_string();
-            // The worker listens on its own channel so a dead current track
-            // auto-skips; the UI only learns of the failure through
-            // `TrackFailed`.
-            let _ = unavailable.send(LoadFailure::Unavailable(spotify_uri.clone()));
+        EngineEvent::Position { uri, position_ms } => Some(position(&uri, position_ms)),
+        EngineEvent::Ended { uri } => Some(BackendEvent::EndOfTrack { spotify_uri: uri }),
+        EngineEvent::Unavailable { uri } => {
+            let _ = failures.send(LoadFailure::Unavailable(uri.clone()));
             Some(BackendEvent::TrackFailed {
-                spotify_uri,
+                spotify_uri: uri,
                 error: "Spotify cannot play this track".to_owned(),
             })
         }
-        PlayerEvent::PositionChanged {
-            track_id,
+        EngineEvent::Failed {
+            uri,
             position_ms,
-            ..
+            reason,
+        } => {
+            let _ = failures.send(LoadFailure::Fatal {
+                uri,
+                position_ms: Some(position_ms),
+                reason,
+            });
+            None
         }
-        | PlayerEvent::PositionCorrection {
-            track_id,
-            position_ms,
-            ..
-        }
-        | PlayerEvent::Seeked {
-            track_id,
-            position_ms,
-            ..
-        } => Some(BackendEvent::PositionChanged {
-            spotify_uri: track_id.to_string(),
-            position_ms,
-            request_id: None,
-        }),
-        _ => None,
     }
 }
 
 /// Starts a new play of the queue entry. History waits for a Playing event.
 fn load_context_track(
-    engine: &Option<LibrespotEngine>,
+    engine: &Option<Engine>,
     shuffle: &ShuffleState,
     tracks: &[Track],
     index: usize,
@@ -4897,7 +4907,7 @@ fn load_context_track(
 }
 
 fn restore_context_track(
-    engine: &Option<LibrespotEngine>,
+    engine: &Option<Engine>,
     shuffle: &ShuffleState,
     tracks: &[Track],
     index: Option<usize>,
@@ -4923,7 +4933,7 @@ fn restore_context_track(
 }
 
 fn restore_saved_playback(
-    engine: &Option<LibrespotEngine>,
+    engine: &Option<Engine>,
     shuffle: &ShuffleState,
     tracks: &[Track],
     index: Option<usize>,
@@ -5196,14 +5206,19 @@ mod tests {
 
     #[tokio::test]
     async fn requested_position_subscription_does_not_duplicate_state_and_closes_with_connection() {
-        use super::{Duration, PlayerEvent, SpotifyUri, observe_requested_positions};
+        use super::{Duration, EngineEvents, SpotifyUri, observe_requested_positions};
+        use librespot::playback::player::PlayerEvent;
         let track_id = SpotifyUri::from_uri("spotify:track:4uLU6hMCjMI75M1A2tKUQC").unwrap();
         let (source, source_events) = tokio::sync::mpsc::unbounded_channel();
         let (events, mut reports) = tokio::sync::mpsc::unbounded_channel();
         let mut connection = PlaybackConnection::default();
         connection
             .position_observer
-            .replace(observe_requested_positions(source_events, 77, events));
+            .replace(observe_requested_positions(
+                EngineEvents::Librespot(source_events),
+                77,
+                events,
+            ));
         source
             .send(PlayerEvent::Unavailable {
                 play_request_id: 1,
@@ -5331,33 +5346,25 @@ mod tests {
 
     #[test]
     fn keys_are_checked_until_a_track_plays_and_again_after_a_failure() {
-        use super::{KeyCheck, PlayerEvent, SpotifyUri};
-        let track_id = SpotifyUri::from_uri("spotify:track:4uLU6hMCjMI75M1A2tKUQC").unwrap();
-        let loading = PlayerEvent::Loading {
-            play_request_id: 1,
-            track_id: track_id.clone(),
+        use super::{EngineEvent, KeyCheck};
+        let uri = "spotify:track:one".to_owned();
+        let loading = EngineEvent::Loading { uri: uri.clone() };
+        let playing = EngineEvent::Playing {
+            uri: uri.clone(),
             position_ms: 0,
         };
-        let playing = PlayerEvent::Playing {
-            play_request_id: 1,
-            track_id: track_id.clone(),
-            position_ms: 0,
-        };
-        let failed = PlayerEvent::Unavailable {
-            play_request_id: 1,
-            track_id: track_id.clone(),
-        };
+        let failed = EngineEvent::Unavailable { uri: uri.clone() };
 
         let mut check = KeyCheck::default();
-        assert_eq!(check.observe(&loading), Some(track_id.clone()));
+        assert_eq!(check.observe(&loading), Some(uri.clone()));
         assert_eq!(check.observe(&playing), None);
         assert_eq!(check.observe(&loading), None);
         assert_eq!(check.observe(&failed), None);
-        assert_eq!(check.observe(&loading), Some(track_id));
+        assert_eq!(check.observe(&loading), Some(uri));
     }
 
     #[tokio::test]
-    async fn a_refused_key_stops_on_the_current_track_and_keeps_the_queue() {
+    async fn a_fatal_failure_stops_on_the_current_track_and_keeps_the_queue() {
         let startup = super::Startup {
             store: BlockingStore::from_store(Store::in_memory().unwrap()),
             spotify: crate::spotify::Spotify::from_client_id(
@@ -5382,18 +5389,19 @@ mod tests {
         };
 
         // An answer about a track the queue has already left changes nothing.
-        worker.stop_on_refused_key("spotify:track:other".to_owned());
+        worker.stop_on_failure("spotify:track:other".into(), None, "no".into());
         assert!(!worker.queue.needs_reload());
         assert!(received.try_recv().is_err());
 
-        worker.stop_on_refused_key("spotify:track:track-id".to_owned());
+        worker.stop_on_failure("spotify:track:track-id".into(), Some(42_000), "no".into());
         assert!(worker.queue.needs_reload());
         assert!(!worker.queue.play_requested);
+        assert_eq!(worker.queue.position_ms, 42_000);
         assert_eq!(worker.queue.index, Some(0));
         assert_eq!(worker.queue.tracks.len(), 2);
         assert!(matches!(
             received.try_recv(),
-            Ok(BackendEvent::KeyRefused { spotify_uri }) if spotify_uri == "spotify:track:track-id"
+            Ok(BackendEvent::PlaybackStopped { spotify_uri, .. }) if spotify_uri == "spotify:track:track-id"
         ));
     }
 

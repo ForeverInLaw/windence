@@ -750,7 +750,10 @@ impl Player {
                     .set_playing(false, cx.background_executor().now());
                 self.error = Some(error);
             }
-            BackendEvent::KeyRefused { spotify_uri } => {
+            BackendEvent::PlaybackStopped {
+                spotify_uri,
+                reason,
+            } => {
                 if !self.live_track_matches(&spotify_uri) {
                     return None;
                 }
@@ -760,7 +763,10 @@ impl Player {
                 self.play_state_pending = false;
                 self.loading = false;
                 cx.notify();
-                return Some(BackendEvent::KeyRefused { spotify_uri });
+                return Some(BackendEvent::PlaybackStopped {
+                    spotify_uri,
+                    reason,
+                });
             }
             BackendEvent::TrackFailed { spotify_uri, error } => {
                 if self.live_track_matches(&spotify_uri) {
