@@ -66,6 +66,9 @@ pub(super) enum Message {
     DeviceChanged {
         is_active: bool,
     },
+    /// The album, playlist or song that was chosen is another one. Soloist
+    /// says this when somebody picks music, not when it moves on by itself.
+    ContextChanged,
     TrackChanged {
         item: Option<Item>,
     },

@@ -60,6 +60,18 @@ impl Player {
         self.hears(json!({"type": "track_changed", "item": item(uri)}));
     }
 
+    /// Music was chosen, here or on another device.
+    fn context_changes(&mut self) {
+        self.hears(json!({"type": "context_changed", "context": {"uri": "spotify:album:x"}}));
+    }
+
+    /// The full state, which comes last when a track changes.
+    fn state(&mut self, uri: &str) {
+        self.hears(json!({
+            "type": "playback_state", "status": "playing", "item": item(uri), "is_active": true
+        }));
+    }
+
     fn status(&mut self, status: &str) {
         self.hears(json!({"type": "playback_changed", "status": status}));
     }
@@ -272,7 +284,9 @@ fn another_track_midway_is_the_listener_and_is_left_alone() {
     player.wait(Duration::from_secs(60));
     player.steps();
     player.changes_to(TWO);
+    player.context_changes();
     player.status("playing");
+    player.state(TWO);
     player.wait(Duration::from_secs(2));
     assert_eq!(
         player.steps(),
@@ -290,6 +304,54 @@ fn another_track_midway_is_the_listener_and_is_left_alone() {
     assert!(steps.contains(&Step::Send(Command::Seek {
         position_ms: 60_002
     })));
+}
+
+/// Soloist may move on seconds before the end that Windence expects.
+#[test]
+fn soloist_moving_on_by_itself_is_the_end() {
+    let early = Duration::from_millis(u64::from(LENGTH_MS) - 3_000);
+    let mut player = Player::playing();
+    player.wait(early);
+    player.steps();
+    player.changes_to(TWO);
+    player.status("playing");
+    assert_eq!(player.changes(), [], "it may still be the listener");
+    player.state(TWO);
+    assert_eq!(player.changes(), [ended(ONE)]);
+    // The queue has nothing more, so Soloist's own song is paused.
+    player.wait(Duration::from_millis(1_100));
+    assert_eq!(player.steps(), [Step::Send(Command::Pause)]);
+
+    // Without the full state it is settled a moment later.
+    let mut player = Player::playing();
+    player.wait(early);
+    player.steps();
+    player.changes_to(TWO);
+    player.wait(Duration::from_millis(750));
+    assert_eq!(player.changes(), [ended(ONE)]);
+}
+
+#[test]
+fn a_song_chosen_shortly_before_the_end_is_the_listener() {
+    for context_first in [false, true] {
+        let mut player = Player::playing();
+        player.wait(Duration::from_millis(u64::from(LENGTH_MS) - 3_000));
+        player.steps();
+        if context_first {
+            player.context_changes();
+            player.changes_to(TWO);
+        } else {
+            player.changes_to(TWO);
+            player.context_changes();
+        }
+        player.state(TWO);
+        player.wait(Duration::from_secs(5));
+        assert_eq!(
+            player.steps(),
+            [Step::Report(paused(ONE, LENGTH_MS - 2_998))],
+            "context first: {context_first}"
+        );
+    }
 }
 
 #[test]

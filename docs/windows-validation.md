@@ -213,6 +213,9 @@ it and press Set up. Leave the Spotify app closed on every device.
 - [ ] Pause for 30 minutes and resume. Do the same after the PC has slept.
 - [ ] Start another song on the phone. Windence shows a pause and does not
       fight it. Play brings its own track back.
+- [ ] Play a shuffled playlist through 20 changes of track. Only songs from it
+      are heard. `cadence.log` has a line with "soloist: ended" for each.
+- [ ] Press Next on the phone. Windence goes on to its own next track.
 - [ ] Pause and resume on the phone. Windence follows both.
 - [ ] A track that is not available is skipped after about two seconds.
 - [ ] Turn the network off and press Next until playback stops with a message.

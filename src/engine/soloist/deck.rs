@@ -33,6 +33,9 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// Quick skips leave messages about earlier tracks behind. For this long after
 /// a start, another track is one of those rather than the listener's choice.
 const SETTLE_TIME: Duration = Duration::from_secs(3);
+/// When another track shows up, the word on whether somebody chose it comes a
+/// few milliseconds before or after. This is how long it is waited for.
+const CHOICE_TIME: Duration = Duration::from_millis(500);
 /// How long to wait for a seek to show before believing other positions.
 const SEEK_TIMEOUT: Duration = Duration::from_secs(3);
 /// How far a position may be from a seek's target and still be its result.
@@ -123,6 +126,8 @@ struct Live {
     resuming: bool,
     /// When the track should have been over and Soloist was asked about it.
     asked: Option<Instant>,
+    /// Since when Soloist names another track, while it is not yet clear why.
+    replaced: Option<Instant>,
     reported_at: Instant,
 }
 
@@ -163,6 +168,8 @@ pub(super) struct Deck {
     failed_starts: u32,
     /// Whether to run Soloist afresh for the next start.
     reopen: bool,
+    /// When music was last chosen, here or on another device.
+    chosen_at: Option<Instant>,
     /// What Soloist last said it holds.
     item: Item,
     status: Status,
@@ -293,6 +300,7 @@ impl Deck {
         self.active = false;
         self.prepared = false;
         self.unconfirmed_plays = 0;
+        self.chosen_at = None;
         self.item = Item::default();
         self.status = Status::Idle;
         self.hush = None;
@@ -309,6 +317,10 @@ impl Deck {
                 self.unconfirmed_plays = self.unconfirmed_plays.saturating_sub(1);
             }
             Message::Error { message } => self.refused(&message, now),
+            Message::ContextChanged => {
+                self.chosen_at = Some(now);
+                self.settle(None, now);
+            }
             Message::TrackChanged { item } => {
                 self.item = item.unwrap_or_default();
                 self.moved();
@@ -334,6 +346,10 @@ impl Deck {
                     self.item = item;
                 }
                 self.settle(position, now);
+                // This comes last, so nobody chose the other track.
+                if self.is_replaced() {
+                    self.ended(now);
+                }
                 if let Some(active) = is_active {
                     self.active_changed(active, now);
                 }
@@ -389,6 +405,10 @@ impl Deck {
                     live.status_since += gap;
                     live.asked = None;
                     self.send(Command::GetState);
+                    return;
+                }
+                if live.replaced.is_some() {
+                    self.settle(None, now);
                     return;
                 }
                 let overdue = live
@@ -561,6 +581,7 @@ impl Deck {
                     paused: false,
                     resuming: false,
                     asked: None,
+                    replaced: None,
                     reported_at: now,
                 });
                 let uri = track.uri.clone();
@@ -577,20 +598,27 @@ impl Deck {
             }
             Phase::Live(live) => {
                 if self.item.uri != live.item {
-                    if live.near_end(now) || live.duration_ms.is_none() {
+                    let settling = now < live.since + SETTLE_TIME;
+                    let chosen = self
+                        .chosen_at
+                        .is_some_and(|at| now.saturating_duration_since(at) < CHOICE_TIME);
+                    if chosen && !settling {
+                        self.let_go(now);
+                    } else if live.near_end(now) || live.duration_ms.is_none() {
                         self.ended(now);
-                    } else if now < live.since + SETTLE_TIME {
+                    } else if settling {
                         track.phase = Phase::Starting(Starting {
                             sent: true,
                             moved: true,
                             then_pause: live.pausing,
                             ..Starting::new(live.seek.map_or(0, |(target, _)| target), live.since)
                         });
-                    } else {
-                        self.let_go(now);
+                    } else if now >= *live.replaced.get_or_insert(now) + CHOICE_TIME {
+                        self.ended(now);
                     }
                     return;
                 }
+                live.replaced = None;
                 live.duration_ms = self.item.duration_ms().or(live.duration_ms);
                 if let Some(position) = position.map(|position| position.ms()) {
                     match live.seek {
@@ -660,7 +688,36 @@ impl Deck {
         }
     }
 
+    fn is_replaced(&self) -> bool {
+        matches!(
+            &self.track,
+            Some(Track {
+                phase: Phase::Live(live),
+                ..
+            }) if live.replaced.is_some()
+        )
+    }
+
+    /// Notes what a track's end or loss was read from.
+    fn log_live(&self, outcome: &str, now: Instant) {
+        if let Some(Track {
+            uri,
+            phase: Phase::Live(live),
+        }) = &self.track
+        {
+            log::info!(
+                "soloist: {outcome} {uri} at {} of {:?} ms; it holds {} ({:?}), music chosen {:?} ago",
+                live.projected(now),
+                live.duration_ms,
+                self.item.uri,
+                self.status,
+                self.chosen_at.map(|at| now.saturating_duration_since(at)),
+            );
+        }
+    }
+
     fn ended(&mut self, now: Instant) {
+        self.log_live("ended", now);
         if let Some(track) = self.track.take() {
             self.hush = Some((now + NEXT_TRACK_GRACE, now + NEXT_TRACK_GRACE + HUSH_TIME));
             self.report(EngineEvent::Ended { uri: track.uri });
@@ -669,6 +726,7 @@ impl Deck {
 
     /// Soloist no longer plays our track: shows it paused where it was.
     fn let_go(&mut self, now: Instant) {
+        self.log_live("let go of", now);
         if let Some((uri, position_ms)) = self.park(now) {
             self.report(EngineEvent::Paused { uri, position_ms });
         }
