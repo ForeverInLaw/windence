@@ -4,6 +4,8 @@
 mod librespot;
 mod soloist;
 
+use std::sync::Arc;
+
 use ::librespot::{
     core::SpotifyUri,
     playback::player::{PlayerEvent, PlayerEventChannel},
@@ -14,8 +16,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::{audio::NarrationClip, playback::PlaybackSession};
 
 pub use self::librespot::LibrespotEngine;
+use self::soloist::Account;
 pub use self::soloist::{
-    Installation as SoloistInstallation, SoloistEngine, valid_key as valid_soloist_key,
+    CodeRequest, Installation as SoloistInstallation, SignIn as SoloistSignIn, SoloistEngine,
+    valid_key as valid_soloist_key,
 };
 
 /// How a track is going. Every event names its track, so one that arrives
@@ -142,7 +146,13 @@ impl Engine {
     ) -> Result<Self> {
         if let Some(soloist) = soloist {
             log::info!("playback: playing through Soloist");
-            return Ok(Self::Soloist(SoloistEngine::start(soloist)));
+            return Ok(Self::Soloist(SoloistEngine::start(
+                soloist,
+                Account {
+                    name: session.account_id(),
+                    code: Arc::new(|request| Box::pin(PlaybackSession::soloist_code(request))),
+                },
+            )));
         }
         LibrespotEngine::start(session.librespot()).map(Self::Librespot)
     }

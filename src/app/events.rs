@@ -63,7 +63,7 @@ impl Workspace {
                 | BackendEvent::AuthorizationRequired
                 | BackendEvent::LoggedOut
                 | BackendEvent::SoloistInstalled { .. }
-                | BackendEvent::SoloistSignedIn(_)
+                | BackendEvent::SoloistSignIn(_)
                 | BackendEvent::SoloistSetupFailed(_)
                 | BackendEvent::CatalogReady { .. }
                 | BackendEvent::ProfileLoaded { .. }

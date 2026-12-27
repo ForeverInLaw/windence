@@ -19,6 +19,7 @@ use crate::{
     connect, dj,
     engine::{
         Engine, EngineEvent, EngineEvents, LibrespotEngine, SoloistEngine, SoloistInstallation,
+        SoloistSignIn,
     },
     library_index::{self, LibraryIndex, RootlistScan},
     listening::{EndReason, Meter, PlayContext, Reporter},
@@ -617,8 +618,7 @@ pub enum BackendEvent {
     SoloistInstalled {
         expires: Option<chrono::DateTime<chrono::Utc>>,
     },
-    /// Whether Soloist is signed in to Spotify. `None` while it is not running.
-    SoloistSignedIn(Option<bool>),
+    SoloistSignIn(SoloistSignIn),
     SoloistSetupFailed(String),
     TrackFailed {
         spotify_uri: String,
@@ -5006,14 +5006,14 @@ fn observe_playback(
     })
 }
 
-/// Passes on whether Soloist is signed in, until it ends.
+/// Passes on how far Soloist's sign-in is, until it ends.
 fn observe_sign_in(soloist: &SoloistEngine, events: UnboundedSender<BackendEvent>) {
-    let mut signed_in = soloist.signed_in();
+    let mut sign_in = soloist.sign_in();
     tokio::spawn(async move {
         loop {
-            let now = *signed_in.borrow_and_update();
-            let _ = events.send(BackendEvent::SoloistSignedIn(now));
-            if signed_in.changed().await.is_err() {
+            let now = *sign_in.borrow_and_update();
+            let _ = events.send(BackendEvent::SoloistSignIn(now));
+            if sign_in.changed().await.is_err() {
                 break;
             }
         }

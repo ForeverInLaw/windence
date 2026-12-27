@@ -796,11 +796,11 @@ impl Render for PlaylistPage {
                             .items_center()
                             .gap(px(12.))
                             // As tall with its button as without it.
-                            .h(px(components::PILL_HEIGHT + 16.))
+                            .min_h(px(components::PILL_HEIGHT + 16.))
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(rgb(palette.text_muted))
-                            .child(status)
+                            .child(div().min_w_0().child(status))
                             .when(self.error.is_some(), |row| {
                                 row.child(
                                     components::pill(

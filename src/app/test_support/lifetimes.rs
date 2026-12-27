@@ -5,6 +5,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{HeadlessAppContext, NoopTextSystem};
 use spotify_gpui_client::{
     backend::{BackendCommand, BackendEvent},
+    engine::SoloistSignIn,
     model,
     storage::{PlayerChoice, ThemePreference},
 };
@@ -166,6 +167,8 @@ fn the_main_window_opens_once_soloist_is_signed_in() {
     };
     let expires = Some(chrono::Utc::now() + chrono::TimeDelta::days(80));
     assert!(!soloist(BackendEvent::SoloistInstalled { expires }));
-    assert!(!soloist(BackendEvent::SoloistSignedIn(Some(false))));
-    assert!(soloist(BackendEvent::SoloistSignedIn(Some(true))));
+    assert!(!soloist(BackendEvent::SoloistSignIn(
+        SoloistSignIn::NeedsSpotifyApp
+    )));
+    assert!(soloist(BackendEvent::SoloistSignIn(SoloistSignIn::Done)));
 }

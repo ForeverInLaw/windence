@@ -20,8 +20,9 @@ an id for this device. Spotify may then add the play to your history. This setti
 is off by default.
 
 If you set up Soloist, Windence downloads this Spotify program from
-Spotify's servers and gives it the API key you enter. Soloist then plays the
-music and tells Spotify what you play.
+Spotify's servers and gives it the API key you enter. It also signs Soloist in
+to your Spotify account, on this computer. Soloist then plays the music and
+tells Spotify what you play.
 
 Spotify handles sign-in in your browser. Windence does not ask for or store your
 Spotify password. It uses authorization and playback tokens to access Spotify.

@@ -31,7 +31,9 @@ use tokio::net::TcpListener;
 
 use crate::{
     audio::NarrationClip,
-    connect, credential_worker, dj, feed, listening, model, narration,
+    connect, credential_worker, dj,
+    engine::CodeRequest,
+    feed, listening, model, narration,
     oauth_callback::receive_callback,
     oauth_page::{OAuthStep, success_page},
     proto::audio_files_extension::AudioFilesExtensionResponse,
@@ -44,6 +46,8 @@ use crate::{
 
 const PLAYBACK_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const PLAYBACK_REDIRECT_URI: &str = "http://127.0.0.1:8898/login";
+const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(15);
 const KEYCHAIN_SERVICE: &str = "com.cadence.spotify";
 const KEYCHAIN_ACCOUNT: &str = "playback-refresh-token";
 const LOGGED_OUT_CREDENTIAL: &str = "cadence-logged-out";
@@ -144,6 +148,38 @@ struct PlaybackOAuthToken {
     refresh_token: String,
 }
 
+/// Held while the saved sign-in is changed. Spotify may replace the refresh
+/// token on every use, so two uses at once could leave the dead one saved, and
+/// one that overlaps a sign-out could save it again.
+static SIGN_IN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Renews the saved sign-in. Runs to the end even if the caller goes away, so
+/// a token that Spotify has replaced is always saved.
+async fn fresh_access_token() -> Result<String> {
+    tokio::spawn(async {
+        let _changing = SIGN_IN.lock().await;
+        let refresh_token = load_playback_refresh_token()
+            .await?
+            .context("Spotify playback credentials are not available")?;
+        let oauth =
+            OAuthClientBuilder::new(PLAYBACK_CLIENT_ID, PLAYBACK_REDIRECT_URI, vec!["streaming"])
+                .build()
+                .context("could not configure librespot reconnection")?;
+        let mut token =
+            tokio::time::timeout(TOKEN_TIMEOUT, oauth.refresh_token_async(&refresh_token))
+                .await
+                .context("Spotify did not renew the sign-in in time")?
+                .context("could not refresh librespot playback credentials")?;
+        if token.refresh_token.is_empty() {
+            token.refresh_token = refresh_token;
+        }
+        let access_token = token.access_token;
+        persist_playback_refresh_token(token.refresh_token).await?;
+        Ok(access_token)
+    })
+    .await?
+}
+
 /// The internal endpoint returns raw URIs; metadata is resolved a page at a time.
 pub(crate) struct CuratedPlaylist {
     pub revision: String,
@@ -230,23 +266,54 @@ impl PlaybackSession {
     }
 
     pub async fn reconnect() -> Result<Self> {
-        let refresh_token = load_playback_refresh_token()
-            .await?
-            .context("Spotify playback credentials are not available")?;
-        let oauth =
-            OAuthClientBuilder::new(PLAYBACK_CLIENT_ID, PLAYBACK_REDIRECT_URI, vec!["streaming"])
-                .build()
-                .context("could not configure librespot reconnection")?;
-        let mut token = oauth
-            .refresh_token_async(&refresh_token)
-            .await
-            .context("could not refresh librespot playback credentials")?;
-        if token.refresh_token.is_empty() {
-            token.refresh_token = refresh_token;
+        Self::connect_with_access_token(fresh_access_token().await?).await
+    }
+
+    /// Trades our sign-in for a code that signs one Soloist in to the same
+    /// account. Spotify binds the code to that Soloist, and it works once.
+    pub(crate) async fn soloist_code(request: CodeRequest) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Issued {
+            access_token: String,
         }
-        let access_token = token.access_token;
-        persist_playback_refresh_token(token.refresh_token).await?;
-        Self::connect_with_access_token(access_token).await
+        let token = fresh_access_token().await?;
+        let form = [
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("subject_token", &token),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            (
+                "requested_token_type",
+                "urn:spotify:params:oauth:authorization_code",
+            ),
+            ("client_id", PLAYBACK_CLIENT_ID),
+            ("resource", "urn:spotify:resources:connect"),
+            ("scope", "streaming"),
+            ("audience", &request.client_id),
+            ("code_challenge", &request.code_challenge),
+            ("code_challenge_method", "S256"),
+            ("dpop_jkt", &request.key_thumbprint),
+        ];
+        let response = oauth2_reqwest::ClientBuilder::new()
+            .redirect(oauth2_reqwest::redirect::Policy::none())
+            .timeout(TOKEN_TIMEOUT)
+            .build()?
+            .post(TOKEN_URL)
+            .form(&form)
+            .send()
+            .await?
+            .error_for_status()
+            .context("Spotify gave no code for Soloist")?
+            .bytes()
+            .await?;
+        let issued: Issued = serde_json::from_slice(&response)
+            .map_err(|_| anyhow!("Spotify's answer had no code for Soloist"))?;
+        Ok(issued.access_token)
     }
 
     async fn connect_with_oauth_token(token: PlaybackOAuthToken) -> Result<Self> {
@@ -930,9 +997,7 @@ fn playback_oauth_client() -> Result<PlaybackOAuthClient> {
             .set_auth_uri(AuthUrl::new(
                 "https://accounts.spotify.com/authorize".to_owned(),
             )?)
-            .set_token_uri(TokenUrl::new(
-                "https://accounts.spotify.com/api/token".to_owned(),
-            )?)
+            .set_token_uri(TokenUrl::new(TOKEN_URL.to_owned())?)
             .set_redirect_uri(RedirectUrl::new(PLAYBACK_REDIRECT_URI.to_owned())?),
     )
 }
@@ -1030,6 +1095,7 @@ fn validate_refresh_token(refresh_token: &str) -> Result<&str> {
 }
 
 pub async fn delete_playback_refresh_token() -> Result<()> {
+    let _changing = SIGN_IN.lock().await;
     credential_worker::run(|| match playback_token_entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(delete_error) => playback_token_entry()?

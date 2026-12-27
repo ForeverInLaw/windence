@@ -1,0 +1,30 @@
+// What Soloist and a Spotify app say to each other when the app signs it in.
+// Not from librespot: the messages were worked out from Soloist's answers.
+syntax = "proto3";
+
+// Which code Soloist needs. It comes in the `authInfo` field of `getInfo`.
+message AuthInfo {
+  string id = 1;
+  string client_id = 2;
+  AuthKind kind = 3;
+}
+
+message AuthKind {
+  BoundCodeInfo bound_code = 1;
+}
+
+// The code only works together with a key and a secret that Soloist keeps.
+message BoundCodeInfo {
+  string key_thumbprint = 1;
+  string code_challenge = 2;
+}
+
+// The answer, sent as the `blob` of `addUser`.
+message AuthToken {
+  string auth_info_id = 1;
+  BoundCode bound_code = 10;
+}
+
+message BoundCode {
+  string value = 1;
+}
