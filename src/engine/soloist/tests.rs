@@ -394,6 +394,31 @@ fn sleep_does_not_end_the_track() {
 }
 
 #[test]
+fn sleep_does_not_cut_short_the_wait_for_an_answer() {
+    // Asked what became of an overdue track.
+    let mut player = Player::playing();
+    player.wait(Duration::from_millis(u64::from(LENGTH_MS) + 2_250));
+    player.steps();
+    player.now += Duration::from_secs(600);
+    let now = player.now;
+    player.deck.tick(now);
+    player.wait(Duration::from_millis(500));
+    assert_eq!(player.changes(), []);
+
+    // Idle for a moment after a start.
+    let mut player = Player::paired();
+    player.load(ONE, 0);
+    player.confirms_play();
+    player.status("idle");
+    player.wait(Duration::from_millis(500));
+    player.steps();
+    player.now += Duration::from_secs(600);
+    let now = player.now;
+    player.deck.tick(now);
+    assert_eq!(player.changes(), []);
+}
+
+#[test]
 fn the_end_right_after_the_start_is_still_the_end() {
     let mut player = Player::playing();
     let now = player.now;

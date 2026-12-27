@@ -359,7 +359,10 @@ impl Deck {
         match &mut track.phase {
             Phase::Parked { .. } => {}
             Phase::Starting(starting) => {
-                starting.since += slept.unwrap_or_default();
+                if let Some(gap) = slept {
+                    starting.since += gap;
+                    starting.idle_since = starting.idle_since.map(|since| since + gap);
+                }
                 let idle = starting
                     .idle_since
                     .is_some_and(|since| now >= since + IDLE_TIMEOUT);
@@ -379,6 +382,7 @@ impl Deck {
                 if let Some(gap) = slept {
                     live.at += gap;
                     live.status_since += gap;
+                    live.asked = None;
                     self.send(Command::GetState);
                     return;
                 }
