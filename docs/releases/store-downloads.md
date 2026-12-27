@@ -20,8 +20,9 @@ Store availability can lag behind this source release while certification comple
 ### Requirements
 
 Windows 10 version 2004 (build 19041) or newer, or Windows 11, on an x64 PC.
-Spotify Premium and a Spotify developer Client ID are required. Windence guides
-you through Client ID setup and browser sign-in on first launch.
+Spotify Premium and a Spotify developer Client ID are required. Playing through
+Soloist also takes your own API key for it. Windence guides you through all of
+this on first launch.
 
 Both versions share one profile, so you can switch between them. Quit Windence
 with Ctrl+Q first, and keep only one of them installed.
