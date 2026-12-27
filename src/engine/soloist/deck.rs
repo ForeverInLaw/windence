@@ -602,11 +602,10 @@ impl Deck {
                     let chosen = self
                         .chosen_at
                         .is_some_and(|at| now.saturating_duration_since(at) < CHOICE_TIME);
+                    let may_be_over = live.near_end(now) || live.duration_ms.is_none();
                     if chosen && !settling {
                         self.let_go(now);
-                    } else if live.near_end(now) || live.duration_ms.is_none() {
-                        self.ended(now);
-                    } else if settling {
+                    } else if settling && !may_be_over {
                         track.phase = Phase::Starting(Starting {
                             sent: true,
                             moved: true,

@@ -230,7 +230,10 @@ fn another_track_or_silence_at_the_end_is_the_end() {
         player.wait(Duration::from_millis(u64::from(LENGTH_MS) - 100));
         player.steps();
         match sign {
-            "other" => player.changes_to(TWO),
+            "other" => {
+                player.changes_to(TWO);
+                player.state(TWO);
+            }
             status => player.status(status),
         }
         assert_eq!(player.changes(), [ended(ONE)], "{sign}");
@@ -333,9 +336,9 @@ fn soloist_moving_on_by_itself_is_the_end() {
 
 #[test]
 fn a_song_chosen_shortly_before_the_end_is_the_listener() {
-    for context_first in [false, true] {
+    for (left_ms, context_first) in [(3_000, false), (3_000, true), (1_000, false), (1_000, true)] {
         let mut player = Player::playing();
-        player.wait(Duration::from_millis(u64::from(LENGTH_MS) - 3_000));
+        player.wait(Duration::from_millis(u64::from(LENGTH_MS - left_ms)));
         player.steps();
         if context_first {
             player.context_changes();
@@ -348,8 +351,8 @@ fn a_song_chosen_shortly_before_the_end_is_the_listener() {
         player.wait(Duration::from_secs(5));
         assert_eq!(
             player.steps(),
-            [Step::Report(paused(ONE, LENGTH_MS - 2_998))],
-            "context first: {context_first}"
+            [Step::Report(paused(ONE, LENGTH_MS - left_ms + 2))],
+            "{left_ms} ms left, context first: {context_first}"
         );
     }
 }
@@ -371,7 +374,7 @@ fn what_soloist_plays_after_the_queue_has_ended_is_paused() {
     let mut player = Player::playing();
     player.wait(Duration::from_millis(u64::from(LENGTH_MS)));
     player.changes_to(TWO);
-    player.status("playing");
+    player.state(TWO);
     player.steps();
     player.wait(Duration::from_millis(1_100));
     assert_eq!(player.steps(), [Step::Send(Command::Pause)]);
@@ -488,6 +491,7 @@ fn the_end_right_after_the_start_is_still_the_end() {
     player.at(LENGTH_MS - 1_000);
     player.wait(Duration::from_secs(1));
     player.changes_to(TWO);
+    player.state(TWO);
     assert_eq!(player.changes(), [ended(ONE)]);
 }
 
@@ -502,6 +506,7 @@ fn a_track_replaced_by_another_release_ends_on_time() {
     let left = u64::from(LENGTH_MS) - 3_250;
     player.wait(Duration::from_millis(left));
     player.changes_to(TWO);
+    player.state(TWO);
     assert_eq!(player.changes(), [ended(ONE)]);
 }
 
