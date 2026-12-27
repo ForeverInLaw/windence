@@ -40,7 +40,8 @@ impl Settings {
         let report_plays = preferences.report_plays;
         let soloist = services::AppServices::soloist(cx).read(cx);
         let player = soloist.player(cx);
-        let show_soloist = player == PlayerChoice::Soloist || soloist.installed();
+        let show_soloist =
+            player == PlayerChoice::Soloist || soloist.installed() || soloist.failed();
 
         div()
             .id("settings-page")
@@ -381,7 +382,11 @@ impl Settings {
             .flex_1()
             .gap(px(8.))
             .rounded(tokens::CONTROL_RADIUS)
-            .when(selected, |option| option.bg(rgb(palette.selected)))
+            .when(selected, |option| {
+                option
+                    .bg(rgb(palette.selected))
+                    .aria_label(format!("{label}, selected"))
+            })
             .text_size(px(14.))
             .font_weight(gpui_kit::FontWeight::MEDIUM)
             .text_color(rgb(color))

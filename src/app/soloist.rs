@@ -93,15 +93,23 @@ impl Soloist {
         })
     }
 
-    /// Says whether the choice was saved and passed on.
+    pub(super) fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+
+    /// Changes the player, unless the backend is too busy to hear of it. Says
+    /// whether it was changed.
     pub(super) fn choose(&mut self, player: PlayerChoice, cx: &mut Context<Self>) -> bool {
-        self.error = match services::AppServices::set_player(player, cx) {
-            Ok(()) if self.backend.send(BackendCommand::UsePlayer(player)) => None,
-            Ok(()) => Some(BUSY.to_owned()),
-            Err(error) => Some(format!("Could not save the choice of player: {error}")),
+        let sent = self.backend.send(BackendCommand::UsePlayer(player));
+        self.error = if sent {
+            services::AppServices::set_player(player, cx)
+                .err()
+                .map(|error| format!("The player will change back at the next launch: {error}"))
+        } else {
+            Some(BUSY.to_owned())
         };
         cx.notify();
-        self.error.is_none()
+        sent
     }
 
     fn set_up(&mut self, key: &str, cx: &mut Context<Self>) {

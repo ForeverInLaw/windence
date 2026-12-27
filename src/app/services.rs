@@ -336,17 +336,15 @@ impl AppServices {
         saved
     }
 
-    /// Saves first, like `set_report_plays`: the backend reads the choice from
-    /// disk at the next launch.
+    /// The choice holds for this run even if it cannot be saved.
     pub(super) fn set_player(player: PlayerChoice, cx: &mut App) -> anyhow::Result<()> {
         let services = cx.global_mut::<Self>();
+        services.preferences.player = Some(player);
         services
             .store
             .as_mut()
             .context("settings storage is unavailable")?
-            .set_player(player)?;
-        services.preferences.player = Some(player);
-        Ok(())
+            .set_player(player)
     }
 
     /// Revalidates the library on a timer, backstopping the activation

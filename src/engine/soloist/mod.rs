@@ -261,7 +261,9 @@ fn exit_reason(status: ExitStatus, at_start: bool) -> &'static str {
     log::warn!("soloist: the program ended with {status}");
     match status.code() {
         Some(EXPIRED) => "This version of Soloist has expired. Update it in Settings",
-        _ if at_start => "Soloist did not start. Close any other Soloist that is running",
+        _ if at_start => {
+            "Soloist did not start. Restart Windence or set Soloist up again in Settings"
+        }
         _ => "Soloist stopped",
     }
 }

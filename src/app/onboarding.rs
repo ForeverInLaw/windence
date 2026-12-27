@@ -582,7 +582,6 @@ impl Onboarding {
 
     fn player_form(&self, cx: &mut Context<Self>) -> Div {
         let palette = appearance::Appearance::palette(cx);
-        let installed = services::AppServices::soloist(cx).read(cx).installed();
         div()
             .flex_1()
             .w_full()
@@ -600,31 +599,20 @@ impl Onboarding {
             ))
             .child(div().mt(px(32.)).child(self.soloist.clone()))
             .child(
-                div()
-                    .mt(px(16.))
-                    .flex()
-                    .justify_start()
-                    .child(if installed {
-                        components::settings_button(palette, "onboarding-continue", "Continue")
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(OnboardingEvent::PlayerReady)),
-                            )
-                    } else {
-                        components::settings_button(
-                            palette,
-                            "onboarding-built-in-player",
-                            "Use the built-in player",
-                        )
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            let saved = services::AppServices::soloist(cx)
-                                .update(cx, |soloist, cx| {
-                                    soloist.choose(PlayerChoice::BuiltIn, cx)
-                                });
-                            if saved {
-                                cx.emit(OnboardingEvent::PlayerReady);
-                            }
-                        }))
-                    }),
+                div().mt(px(16.)).flex().justify_start().child(
+                    components::settings_button(
+                        palette,
+                        "onboarding-built-in-player",
+                        "Use the built-in player",
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        let chosen = services::AppServices::soloist(cx)
+                            .update(cx, |soloist, cx| soloist.choose(PlayerChoice::BuiltIn, cx));
+                        if chosen {
+                            cx.emit(OnboardingEvent::PlayerReady);
+                        }
+                    })),
+                ),
             )
     }
 
