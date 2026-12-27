@@ -767,35 +767,24 @@ impl Render for PlaylistPage {
                     .mb(px(16.)),
                 )
             })
+            // Playing a track checks a loaded playlist against Spotify first.
+            // That is not shown: a line that comes and goes moves the tracks.
             .when(
                 self.error.is_some()
-                    || self.needs_complete
                     || self.loading_more
                     || self.progress.as_ref().is_some_and(|p| !p.complete()),
                 |page| {
                     let status = if let Some(error) = &self.error {
                         format!("Unable to load more tracks: {error}")
                     } else if self.needs_complete {
-                        if self
-                            .progress
-                            .as_ref()
-                            .is_some_and(PlaylistProgress::complete)
-                        {
-                            "Checking playlist…".to_owned()
-                        } else {
-                            "Loading the full playlist…".to_owned()
-                        }
+                        "Loading the full playlist…".to_owned()
                     } else if self.loading_more {
                         "Loading more tracks…".to_owned()
                     } else if let Some(progress) = &self.progress {
-                        if progress.complete() {
-                            String::new()
-                        } else {
-                            format!(
-                                "{} of {} items loaded",
-                                progress.next_offset, progress.total
-                            )
-                        }
+                        format!(
+                            "{} of {} items loaded",
+                            progress.next_offset, progress.total
+                        )
                     } else {
                         String::new()
                     };
@@ -806,7 +795,8 @@ impl Render for PlaylistPage {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .py(px(8.))
+                            // As tall with its button as without it.
+                            .h(px(components::PILL_HEIGHT + 16.))
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(rgb(palette.text_muted))
