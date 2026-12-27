@@ -19,11 +19,12 @@ use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender};
 use crate::{
     audio::NarrationClip,
     connect, dj,
+    engine::LibrespotEngine,
     library_index::{self, LibraryIndex, RootlistScan},
     listening::{EndReason, Meter, PlayContext, Reporter},
     model::{Album, Artist, HomeFeed, HomeShelfPage, ListedTrack, Playlist, Track, UserProfile},
     pins::{self, Pins},
-    playback::{Playback, PlaybackAuthorization, delete_playback_refresh_token},
+    playback::{PlaybackAuthorization, PlaybackSession, delete_playback_refresh_token},
     playlist::PlaylistSnapshot,
     shuffle::{
         ContextKind, Origin, ShuffleMode, ShuffleRng, ShuffleState, injection_target,
@@ -1076,8 +1077,8 @@ async fn run(
                 return receive_shutdown_acknowledgment(&mut commands).await;
             }
             changed = volume.changed() => {
-                if changed.is_ok() && let Some(player) = &worker.connection.player {
-                    player.set_volume(*volume.borrow_and_update());
+                if changed.is_ok() && let Some(engine) = &worker.connection.engine {
+                    engine.set_volume(*volume.borrow_and_update());
                 }
                 continue;
             }
@@ -1339,14 +1340,14 @@ impl Worker {
             BackendCommand::LoadPlaylist { playlist, respond } => {
                 if dj::matches(&playlist.source_id) {
                     self.catalog.dj_lineup(
-                        self.connection.player.clone(),
+                        self.connection.session.clone(),
                         self.store.clone(),
                         respond,
                     );
                 } else {
                     self.catalog.playlist(
                         self.spotify.clone(),
-                        self.connection.player.clone(),
+                        self.connection.session.clone(),
                         playlist,
                         respond,
                     );
@@ -1362,7 +1363,7 @@ impl Worker {
                 self.catalog.playlist = Some(playlist_fetch::start(
                     playlist_fetch::Context {
                         spotify: self.spotify.clone(),
-                        playback: self.connection.player.clone(),
+                        playback: self.connection.session.clone(),
                         playlist,
                         store: self.store.clone(),
                         generation: self.account_generation,
@@ -1384,7 +1385,7 @@ impl Worker {
             }
             BackendCommand::LoadHomeFeed { respond } => {
                 self.catalog
-                    .home_feed(self.connection.player.clone(), respond);
+                    .home_feed(self.connection.session.clone(), respond);
                 Ok(())
             }
             BackendCommand::LoadHomeShelf {
@@ -1392,15 +1393,19 @@ impl Worker {
                 offset,
                 respond,
             } => {
-                self.catalog
-                    .home_shelf(self.connection.player.clone(), shelf_uri, offset, respond);
+                self.catalog.home_shelf(
+                    self.connection.session.clone(),
+                    shelf_uri,
+                    offset,
+                    respond,
+                );
                 Ok(())
             }
             BackendCommand::StartRadio { request_id, seed } => {
                 self.radio.start(
                     request_id,
                     seed,
-                    self.connection.player.clone(),
+                    self.connection.session.clone(),
                     self.spotify.clone(),
                     &self.events,
                 );
@@ -1463,8 +1468,8 @@ impl Worker {
             // Unreachable in practice: send_command diverts SetVolume into the
             // volume watch, which the select loop applies directly.
             BackendCommand::SetVolume(volume) => self
-                .connected_player()
-                .map(|player| player.set_volume(volume)),
+                .connected_engine()
+                .map(|engine| engine.set_volume(volume)),
             BackendCommand::Shutdown { acknowledged } => {
                 self.shutdown().await;
                 return Some(acknowledged);
@@ -1583,9 +1588,9 @@ impl Worker {
         abort_task(&mut self.connection.connect);
         let needs_playback = self
             .connection
-            .player
+            .session
             .as_ref()
-            .is_none_or(|player| !player.is_connected());
+            .is_none_or(|session| !session.is_connected());
         self.session.begin_authorization(
             generation,
             self.spotify.clone(),
@@ -1612,7 +1617,7 @@ impl Worker {
     /// `force` skips the freshness gate, for a session that has only just
     /// come up and so has never fetched an order at all.
     fn refresh_library_order(&mut self, force: bool) {
-        let Some(playback) = self.connection.player.clone() else {
+        let Some(playback) = self.connection.session.clone() else {
             return;
         };
         if self
@@ -1663,7 +1668,7 @@ impl Worker {
     /// that reconnects issues another. Announcing again on each is how the
     /// account keeps knowing this device is here.
     fn watch_connection_id(&mut self) {
-        let Some(playback) = self.connection.player.clone() else {
+        let Some(playback) = self.connection.session.clone() else {
             return;
         };
         if self
@@ -1703,7 +1708,7 @@ impl Worker {
     /// listener can hear depends on it. It also keeps the play context that
     /// a finished listen names, see [`observe_listens`].
     fn report_playback(&self, reason: PutStateReason) {
-        let Some(playback) = self.connection.player.clone() else {
+        let Some(playback) = self.connection.session.clone() else {
             return;
         };
         let report = self.queue.report();
@@ -1728,7 +1733,7 @@ impl Worker {
     /// changes and never the set itself. Without a session there is nothing
     /// to read with and the stored pins stay on screen.
     fn watch_pins(&mut self) {
-        let Some(playback) = self.connection.player.clone() else {
+        let Some(playback) = self.connection.session.clone() else {
             return;
         };
         if self
@@ -1888,7 +1893,7 @@ impl Worker {
             );
         }
         match load_context_track(
-            &self.connection.player,
+            &self.connection.engine,
             &shuffle,
             &tracks,
             index,
@@ -2015,7 +2020,7 @@ impl Worker {
         request_id: u64,
     ) -> Result<()> {
         let result = restore_context_track(
-            &self.connection.player,
+            &self.connection.engine,
             &self.queue.shuffle,
             &self.queue.tracks,
             self.queue.index,
@@ -2079,7 +2084,7 @@ impl Worker {
     /// went through: the window moved the button on the click, and what
     /// Spotify holds now is what puts it right.
     async fn set_playlist_saved(&mut self, uri: String, saved: bool) -> Result<()> {
-        let written = match self.connection.player.clone() {
+        let written = match self.connection.session.clone() {
             Some(playback) => playback.set_playlist_saved(&uri, saved).await,
             None => Err(anyhow!("Spotify playback is not connected")),
         };
@@ -2151,9 +2156,9 @@ impl Worker {
         self.store_pins(pins).await
     }
 
-    fn pin_writer(&self) -> Result<Playback> {
+    fn pin_writer(&self) -> Result<PlaybackSession> {
         self.connection
-            .player
+            .session
             .clone()
             .context("Windence is not connected to Spotify")
     }
@@ -2189,7 +2194,7 @@ impl Worker {
                 .context("playback context is not available")
                 .and_then(|index| {
                     load_context_track(
-                        &self.connection.player,
+                        &self.connection.engine,
                         &self.queue.shuffle,
                         &self.queue.tracks,
                         index,
@@ -2220,7 +2225,7 @@ impl Worker {
             self.queue.current_unavailable = false;
             return self.next_track().await;
         }
-        let result = self.connected_player().map(|player| player.play());
+        let result = self.connected_engine().map(|engine| engine.play());
         if result.is_err() {
             let _ = self.events.send(BackendEvent::PlaybackSettled);
         } else {
@@ -2233,7 +2238,7 @@ impl Worker {
     }
 
     async fn pause(&mut self) -> Result<()> {
-        let result = self.connected_player().map(|player| player.pause());
+        let result = self.connected_engine().map(|engine| engine.pause());
         if result.is_err() {
             let _ = self.events.send(BackendEvent::PlaybackSettled);
         } else {
@@ -2248,8 +2253,8 @@ impl Worker {
     /// without pausing or stopping it, so the voice would otherwise finish
     /// the line over the song the listener asked for.
     fn silence_narration(&self) {
-        if let Ok(player) = self.connected_player() {
-            player.silence_narration();
+        if let Ok(engine) = self.connected_engine() {
+            engine.silence_narration();
         }
     }
 
@@ -2267,8 +2272,8 @@ impl Worker {
             // the seeker so Play visibly means "from the start". Skipping
             // forward mid-song lands here too, so silence the player rather
             // than showing a stopped UI over audio that keeps going.
-            if let Ok(player) = self.connected_player() {
-                player.stop();
+            if let Ok(engine) = self.connected_engine() {
+                engine.stop();
             }
             self.queue.ended = true;
             self.queue.key_refused = false;
@@ -2312,8 +2317,8 @@ impl Worker {
             return;
         }
         log::warn!("playback: Spotify refused the audio key for {spotify_uri}, stopping");
-        if let Some(player) = &self.connection.player {
-            player.stop();
+        if let Some(engine) = &self.connection.engine {
+            engine.stop();
         }
         self.queue.key_refused = true;
         self.queue.play_requested = false;
@@ -2326,7 +2331,7 @@ impl Worker {
         if let Some(index) = self.queue.index.and_then(|index| index.checked_sub(1)) {
             return self.load_queue_track(index).await;
         }
-        let result = self.connected_player().map(|player| player.seek(0));
+        let result = self.connected_engine().map(|engine| engine.seek(0));
         let _ = self.events.send(BackendEvent::PlaybackSettled);
         if result.is_ok() {
             self.queue.position_ms = 0;
@@ -2341,7 +2346,7 @@ impl Worker {
     async fn load_queue_track(&mut self, index: usize) -> Result<()> {
         self.speak_before(index);
         let result = load_context_track(
-            &self.connection.player,
+            &self.connection.engine,
             &self.queue.shuffle,
             &self.queue.tracks,
             index,
@@ -2385,8 +2390,8 @@ impl Worker {
         // seek() would be a no-op then too; remember the position for the
         // reload that Resume performs.
         if !self.queue.needs_reload() {
-            self.connected_player()
-                .map(|player| player.seek(position_ms))?;
+            self.connected_engine()
+                .map(|engine| engine.seek(position_ms))?;
         }
         self.connection.observe_positions(request_id, &self.events);
         self.queue.position_ms = position_ms;
@@ -2422,13 +2427,13 @@ impl Worker {
         self.connection.disconnect();
     }
 
-    async fn finish_connect(&mut self, connected: Finished<Result<Playback>>) {
+    async fn finish_connect(&mut self, connected: Finished<Result<Connected>>) {
         self.connection.connect = None;
         match connected {
-            Some(Ok(Ok(player))) => {
+            Some(Ok(Ok(connected))) => {
                 log::info!("playback: connected");
                 self.connection
-                    .adopt(player, &self.events, &self.unavailable, &self.store);
+                    .adopt(connected, &self.events, &self.unavailable, &self.store);
                 self.playback_credentials_invalidated = false;
                 if let Err(error) = self.store.set_playback_credentials_invalidated(false).await {
                     send_error(&self.events, error);
@@ -2464,7 +2469,7 @@ impl Worker {
                     }
                     ConnectSettlement::Restore => {
                         if let Err(error) = restore_saved_playback(
-                            &self.connection.player,
+                            &self.connection.engine,
                             &self.queue.shuffle,
                             &self.queue.tracks,
                             self.queue.index,
@@ -2499,7 +2504,7 @@ impl Worker {
                 // A radio queue carries no injections, so its context event
                 // goes out with empty bookkeeping.
                 match load_context_track(
-                    &self.connection.player,
+                    &self.connection.engine,
                     &ShuffleState::default(),
                     &tracks,
                     0,
@@ -2641,7 +2646,7 @@ impl Worker {
         self.dj.playing = false;
         let store = self.store.clone();
         self.dj.task = Some(fetch_dj_stretch(
-            self.connection.player.clone(),
+            self.connection.session.clone(),
             async move { store.call(|store| store.dj_cursor()).await },
         ));
         Ok(())
@@ -2658,7 +2663,7 @@ impl Worker {
         }
         let cursor = self.dj.next_page_url.clone();
         self.dj.task = Some(fetch_dj_stretch(
-            self.connection.player.clone(),
+            self.connection.session.clone(),
             async move { Ok(cursor) },
         ));
     }
@@ -2750,8 +2755,8 @@ impl Worker {
         // the opening line has nothing, so it is synthesized here and
         // queued before the first song reaches the device.
         let opening = self.opening_line(&stretch).await;
-        if let (Some(clip), Ok(player)) = (opening, self.connected_player()) {
-            player.speak(clip);
+        if let (Some(clip), Ok(engine)) = (opening, self.connected_engine()) {
+            engine.speak(clip);
         }
         // The station takes the queue over the way a track radio does,
         // rather than through `play_context`: the running order is the
@@ -2759,7 +2764,7 @@ impl Worker {
         // ordinary context does.
         self.radio.cancel(&self.events);
         if let Err(error) = load_context_track(
-            &self.connection.player,
+            &self.connection.engine,
             &ShuffleState::default(),
             &stretch.tracks,
             0,
@@ -2788,7 +2793,7 @@ impl Worker {
     async fn opening_line(&self, stretch: &DjStretch) -> Option<NarrationClip> {
         let uri = stretch.tracks.first()?.spotify_uri.as_deref()?;
         let line = stretch.lines.get(uri)?.line(false)?;
-        match self.connected_player().ok()?.synthesize(line).await {
+        match self.connected_session().ok()?.synthesize(line).await {
             Ok(clip) => Some(clip),
             Err(error) => {
                 log::warn!("dj: narration synthesis failed: {error:#}");
@@ -2835,8 +2840,8 @@ impl Worker {
         } else {
             ready.intro
         };
-        if let (Some(clip), Ok(player)) = (clip, self.connected_player()) {
-            player.speak(clip);
+        if let (Some(clip), Ok(engine)) = (clip, self.connected_engine()) {
+            engine.speak(clip);
         }
     }
 
@@ -2868,7 +2873,7 @@ impl Worker {
             });
             return;
         };
-        let Ok(player) = self.connected_player().cloned() else {
+        let Ok(session) = self.connected_session().cloned() else {
             return;
         };
         self.dj.voice = Some(tokio::spawn(async move {
@@ -2881,7 +2886,7 @@ impl Worker {
                 let Some(line) = prepared.line(after_skip) else {
                     continue;
                 };
-                match player.synthesize(line).await {
+                match session.synthesize(line).await {
                     // A line that cannot be synthesized costs the voice
                     // and nothing else; the music still plays.
                     Err(error) => log::warn!("dj: narration synthesis failed: {error:#}"),
@@ -2927,7 +2932,7 @@ impl Worker {
         // has moved away from; its result must never touch this queue.
         abort_task(&mut self.autoplay.task);
         self.autoplay.seed_id = Some(seed.source_id.clone());
-        let player = self.connection.player.clone();
+        let session = self.connection.session.clone();
         let spotify = self.spotify.clone();
         let store = self.store.clone();
         self.autoplay.task = Some(tokio::spawn(async move {
@@ -2935,12 +2940,12 @@ impl Worker {
                 return Ok(None);
             }
             run_with_timeout(60, "Spotify autoplay radio", async {
-                let player = player.context("Spotify playback is not connected")?;
+                let session = session.context("Spotify playback is not connected")?;
                 let seed_uri = seed
                     .spotify_uri
                     .as_deref()
                     .context("autoplay seed has no Spotify track URI")?;
-                recommendation_tracks(&player, &spotify, seed_uri)
+                recommendation_tracks(&session, &spotify, seed_uri)
                     .await
                     .map(Some)
             })
@@ -3091,16 +3096,16 @@ impl Worker {
         };
         self.injections.seed_id = Some(seed.source_id.clone());
         self.injections.previous_seed = Some(seed.source_id.clone());
-        let player = self.connection.player.clone();
+        let session = self.connection.session.clone();
         let spotify = self.spotify.clone();
         self.injections.task = Some(tokio::spawn(async move {
             run_with_timeout(60, "Smart Shuffle recommendations", async {
-                let player = player.context("Spotify playback is not connected")?;
+                let session = session.context("Spotify playback is not connected")?;
                 let seed_uri = seed
                     .spotify_uri
                     .as_deref()
                     .context("Smart Shuffle seed has no Spotify track URI")?;
-                recommendation_tracks(&player, &spotify, seed_uri).await
+                recommendation_tracks(&session, &spotify, seed_uri).await
             })
             .await
         }));
@@ -3223,9 +3228,16 @@ impl Worker {
         self.remember_injections(&fresh, inserted).await;
     }
 
-    fn connected_player(&self) -> Result<&Playback> {
+    fn connected_session(&self) -> Result<&PlaybackSession> {
         self.connection
-            .player
+            .session
+            .as_ref()
+            .context("Spotify playback is not connected")
+    }
+
+    fn connected_engine(&self) -> Result<&LibrespotEngine> {
+        self.connection
+            .engine
             .as_ref()
             .context("Spotify playback is not connected")
     }
@@ -3460,7 +3472,7 @@ const DJ_FETCH_TIMEOUT_SECONDS: u64 = 60;
 /// Spawns the one shape both station fetches share: work out which cursor
 /// to follow, then resolve the stretch it leads to.
 fn fetch_dj_stretch(
-    playback: Option<Playback>,
+    playback: Option<PlaybackSession>,
     cursor: impl Future<Output = Result<Option<String>>> + Send + 'static,
 ) -> tokio::task::JoinHandle<Result<DjStretch>> {
     tokio::spawn(async move {
@@ -3479,7 +3491,7 @@ fn fetch_dj_stretch(
 /// that answers with nothing is a session that has ended, and opening a
 /// fresh one is the recovery — nothing else about the station has to
 /// notice.
-async fn dj_stretch_from(playback: &Playback, cursor: Option<String>) -> Result<DjStretch> {
+async fn dj_stretch_from(playback: &PlaybackSession, cursor: Option<String>) -> Result<DjStretch> {
     if let Some(cursor) = cursor {
         let stretch = dj_stretch(playback, &cursor).await?;
         if !stretch.tracks.is_empty() {
@@ -3492,7 +3504,7 @@ async fn dj_stretch_from(playback: &Playback, cursor: Option<String>) -> Result<
 /// Resolves one stretch: the session body names songs by uri only, so
 /// every title, artist, and duration the queue shows comes from the
 /// follow-up metadata lookups.
-async fn dj_stretch(playback: &Playback, url: &str) -> Result<DjStretch> {
+async fn dj_stretch(playback: &PlaybackSession, url: &str) -> Result<DjStretch> {
     let page = playback.dj_page(url).await?;
     let uris: Vec<String> = page.tracks.iter().map(|track| track.uri.clone()).collect();
     Ok(DjStretch {
@@ -3540,7 +3552,7 @@ impl Radio {
         &mut self,
         request_id: u64,
         seed: Track,
-        player: Option<Playback>,
+        session: Option<PlaybackSession>,
         spotify: Spotify,
         events: &UnboundedSender<BackendEvent>,
     ) {
@@ -3548,12 +3560,12 @@ impl Radio {
         self.request_id = Some(request_id);
         self.task = Some(tokio::spawn(async move {
             let result = tokio::time::timeout(Duration::from_secs(20), async {
-                let player = player.context("Spotify playback is not connected")?;
+                let session = session.context("Spotify playback is not connected")?;
                 let seed_uri = seed
                     .spotify_uri
                     .as_deref()
                     .context("radio seed has no Spotify track URI")?;
-                let uris = player.radio_track_uris(seed_uri).await?;
+                let uris = session.radio_track_uris(seed_uri).await?;
                 let recommendations = spotify.resolve_playable_track_uris(&uris).await?;
                 build_radio_context(seed, recommendations)
             })
@@ -3642,7 +3654,7 @@ impl CatalogFetches {
     fn playlist(
         &mut self,
         spotify: Spotify,
-        playback: Option<Playback>,
+        playback: Option<PlaybackSession>,
         playlist: Playlist,
         respond: Reply<PlaylistContents>,
     ) {
@@ -3673,7 +3685,7 @@ impl CatalogFetches {
     /// points past everything already queued.
     fn dj_lineup(
         &mut self,
-        playback: Option<Playback>,
+        playback: Option<PlaybackSession>,
         store: BlockingStore,
         respond: Reply<PlaylistContents>,
     ) {
@@ -3711,7 +3723,7 @@ impl CatalogFetches {
         );
     }
 
-    fn home_feed(&mut self, playback: Option<Playback>, respond: Reply<HomeFeed>) {
+    fn home_feed(&mut self, playback: Option<PlaybackSession>, respond: Reply<HomeFeed>) {
         Self::start(
             &mut self.home,
             respond,
@@ -3727,7 +3739,7 @@ impl CatalogFetches {
 
     fn home_shelf(
         &mut self,
-        playback: Option<Playback>,
+        playback: Option<PlaybackSession>,
         shelf_uri: String,
         offset: u32,
         respond: Reply<HomeShelfPage>,
@@ -3800,17 +3812,33 @@ fn connect_settlement(pending: Option<PendingPlay>, connect_restoring: bool) -> 
     }
 }
 
-/// The live Spotify playback session and the tasks that keep it alive.
+/// A fresh session with the engine that plays through it.
+struct Connected {
+    session: PlaybackSession,
+    engine: LibrespotEngine,
+}
+
+impl Connected {
+    async fn open(session: impl Future<Output = Result<PlaybackSession>>) -> Result<Self> {
+        let session = session.await?;
+        let engine = LibrespotEngine::start(session.librespot())?;
+        Ok(Self { session, engine })
+    }
+}
+
+/// The live Spotify playback session, the engine that plays, and the tasks
+/// that keep them alive.
 #[derive(Default)]
 struct PlaybackConnection {
-    player: Option<Playback>,
+    session: Option<PlaybackSession>,
+    engine: Option<LibrespotEngine>,
     observer: Option<tokio::task::JoinHandle<()>>,
     position_observer: Option<tokio::task::JoinHandle<()>>,
     listens: Option<ListenObserver>,
     /// What the queue is playing, for the listen observer to read.
     play_context: tokio::sync::watch::Sender<Option<PlayContext>>,
-    reconnect: Option<tokio::task::JoinHandle<Result<Playback>>>,
-    connect: Option<tokio::task::JoinHandle<Result<Playback>>>,
+    reconnect: Option<tokio::task::JoinHandle<Result<Connected>>>,
+    connect: Option<tokio::task::JoinHandle<Result<Connected>>>,
     reconnect_pending: bool,
     /// The connect in flight is replacing a dropped session rather than starting
     /// a fresh one, so playback must not be restored on top of it.
@@ -3829,9 +3857,10 @@ impl Drop for PlaybackConnection {
 
 impl PlaybackConnection {
     fn disconnect(&mut self) {
-        if let Some(player) = self.player.take() {
-            player.stop();
+        if let Some(engine) = self.engine.take() {
+            engine.stop();
         }
+        self.session = None;
         abort_task(&mut self.observer);
         abort_task(&mut self.position_observer);
         self.abort_listens();
@@ -3845,21 +3874,24 @@ impl PlaybackConnection {
 
     fn adopt(
         &mut self,
-        player: Playback,
+        connected: Connected,
         events: &UnboundedSender<BackendEvent>,
         unavailable: &UnboundedSender<LoadFailure>,
         store: &BlockingStore,
     ) {
+        let Connected { session, engine } = connected;
         abort_task(&mut self.observer);
         abort_task(&mut self.position_observer);
-        self.observer = Some(observe_playback(&player, events, unavailable.clone()));
+        self.observer = Some(observe_playback(&engine, events, unavailable.clone()));
         self.abort_listens();
         self.listens = Some(observe_listens(
-            &player,
+            &engine,
+            session.clone(),
             store.clone(),
             self.play_context.subscribe(),
         ));
-        self.player = Some(player);
+        self.session = Some(session);
+        self.engine = Some(engine);
     }
 
     /// Reports the listen in progress before the app closes. The wait is
@@ -3875,9 +3907,9 @@ impl PlaybackConnection {
     /// This channel contains no positions sampled before that request.
     fn observe_positions(&mut self, request_id: u64, events: &UnboundedSender<BackendEvent>) {
         abort_task(&mut self.position_observer);
-        if let Some(player) = &self.player {
+        if let Some(engine) = &self.engine {
             self.position_observer = Some(observe_requested_positions(
-                player.events(),
+                engine.events(),
                 request_id,
                 events.clone(),
             ));
@@ -3898,7 +3930,7 @@ impl PlaybackConnection {
     /// `fail_pending_play`: "the connection itself failed" covers a failed
     /// recovery attempt, matching upstream's cadence semantics.
     fn is_connecting(&self) -> bool {
-        self.player.is_none() && (self.connect.is_some() || self.reconnect.is_some())
+        self.session.is_none() && (self.connect.is_some() || self.reconnect.is_some())
     }
 
     /// Holds a play until the in-flight connection finishes, replacing any
@@ -3941,10 +3973,10 @@ impl PlaybackConnection {
         self.abort_attempts();
         self.reconnect_pending = false;
         self.disconnect();
-        self.connect = Some(tokio::spawn(Playback::connect(
+        self.connect = Some(tokio::spawn(Connected::open(PlaybackSession::connect(
             request.load_saved_token,
             request.authorization,
-        )));
+        ))));
     }
 
     /// Starts a reconnect attempt when the session dropped, unless one is
@@ -3952,9 +3984,9 @@ impl PlaybackConnection {
     fn reconnect_if_dead(&mut self, events: &UnboundedSender<BackendEvent>) {
         let session_dropped = self.reconnect_pending
             || self
-                .player
+                .session
                 .as_ref()
-                .is_some_and(|player| !player.is_connected());
+                .is_some_and(|session| !session.is_connected());
         if !session_dropped {
             return;
         }
@@ -3964,7 +3996,8 @@ impl PlaybackConnection {
             self.disconnect();
             let _ = events.send(BackendEvent::PlaybackReconnecting);
             self.reconnect = Some(tokio::spawn(async {
-                tokio::time::timeout(Duration::from_secs(15), Playback::reconnect())
+                let connected = Connected::open(PlaybackSession::reconnect());
+                tokio::time::timeout(Duration::from_secs(15), connected)
                     .await
                     .context("Spotify playback reconnection timed out")?
             }));
@@ -3977,16 +4010,16 @@ impl PlaybackConnection {
     /// socket, and every subscription on it, with it.
     fn finish_reconnect(
         &mut self,
-        reconnected: Finished<Result<Playback>>,
+        reconnected: Finished<Result<Connected>>,
         events: &UnboundedSender<BackendEvent>,
         unavailable: &UnboundedSender<LoadFailure>,
         store: &BlockingStore,
     ) -> bool {
         self.reconnect = None;
         match reconnected {
-            Some(Ok(Ok(player))) => {
+            Some(Ok(Ok(connected))) => {
                 log::info!("playback: reconnected");
-                self.adopt(player, events, unavailable, store);
+                self.adopt(connected, events, unavailable, store);
                 self.reconnect_pending = false;
                 let _ = events.send(BackendEvent::PlaybackReconnected);
                 return true;
@@ -4084,7 +4117,10 @@ const MAX_ORDER_PAGES: usize = 64;
 /// leaves what did arrive, and the play times are fetched either way. Both
 /// are reverse-engineered endpoints, so neither failing is allowed to stop
 /// the other or to empty what is already stored.
-async fn refresh_library_order(playback: &Playback, store: &BlockingStore) -> Result<LibraryIndex> {
+async fn refresh_library_order(
+    playback: &PlaybackSession,
+    store: &BlockingStore,
+) -> Result<LibraryIndex> {
     if let Err(error) = refresh_rootlist(playback, store).await {
         log::warn!("library order: rootlist refresh failed: {error:#}");
     }
@@ -4142,7 +4178,7 @@ const PIN_READ_ATTEMPTS: usize = 2;
 /// Without a token there is no set to compare against, and a server may
 /// also answer that it can no longer describe the difference. Either way
 /// the set is read in full instead.
-async fn refresh_pins(playback: &Playback, store: &BlockingStore) -> Result<Pins> {
+async fn refresh_pins(playback: &PlaybackSession, store: &BlockingStore) -> Result<Pins> {
     let Some(token) = store.pin_sync_token().await? else {
         return Ok(read_pins(playback, store).await?.0);
     };
@@ -4172,7 +4208,7 @@ async fn refresh_pins(playback: &Playback, store: &BlockingStore) -> Result<Pins
 /// A read that cannot be settled is still drawn from — the set on screen is
 /// better than none — but it is never written back, because the snapshot
 /// alone has been wrong before and a write replaces what Spotify holds.
-async fn read_pins(playback: &Playback, store: &BlockingStore) -> Result<(Pins, bool)> {
+async fn read_pins(playback: &PlaybackSession, store: &BlockingStore) -> Result<(Pins, bool)> {
     for attempt in 1..=PIN_READ_ATTEMPTS {
         let (mut pins, mut sync_token, whole) = pin_snapshot(playback).await?;
         // The increment that settles the snapshot goes against the token
@@ -4208,7 +4244,7 @@ async fn read_pins(playback: &Playback, store: &BlockingStore) -> Result<(Pins, 
 
 /// One walk of the paging endpoint: the set as Spotify last wrote it down,
 /// the token to settle it against, and whether every page arrived.
-async fn pin_snapshot(playback: &Playback) -> Result<(Pins, Option<String>, bool)> {
+async fn pin_snapshot(playback: &PlaybackSession) -> Result<(Pins, Option<String>, bool)> {
     let mut pins = Pins::default();
     let mut page_token = None;
     let mut sync_token = None;
@@ -4235,7 +4271,7 @@ async fn pin_snapshot(playback: &Playback) -> Result<(Pins, Option<String>, bool
 /// stored index was built from, the list has not changed and the remaining
 /// pages are never asked for. A walk that stops early stores what it read
 /// but no revision, so the next refresh does not skip the pages it missed.
-async fn refresh_rootlist(playback: &Playback, store: &BlockingStore) -> Result<()> {
+async fn refresh_rootlist(playback: &PlaybackSession, store: &BlockingStore) -> Result<()> {
     let stored = store.rootlist_revision().await?;
     let mut scan = RootlistScan::default();
     scan.read(&playback.rootlist_page(0, ROOTLIST_PAGE).await?);
@@ -4275,7 +4311,7 @@ async fn refresh_rootlist(playback: &Playback, store: &BlockingStore) -> Result<
 ///
 /// The endpoint answers newest first, so a first page holding nothing newer
 /// than the stored watermark means the rest is what the index already has.
-async fn refresh_recently_played(playback: &Playback, store: &BlockingStore) -> Result<()> {
+async fn refresh_recently_played(playback: &PlaybackSession, store: &BlockingStore) -> Result<()> {
     let watermark = store.recently_played_watermark().await?;
     let mut offset = 0;
     for page in 0..MAX_ORDER_PAGES {
@@ -4529,7 +4565,7 @@ async fn authorize_account(
     playback_credentials_invalidated: bool,
 ) -> Result<AuthorizationSuccess> {
     let playback_authorization = if needs_playback && playback_credentials_invalidated {
-        Some(Playback::prepare_authorization().await?)
+        Some(PlaybackSession::prepare_authorization().await?)
     } else {
         None
     };
@@ -4603,13 +4639,13 @@ impl KeyCheck {
 }
 
 fn observe_playback(
-    player: &Playback,
+    engine: &LibrespotEngine,
     events: &UnboundedSender<BackendEvent>,
     failures: UnboundedSender<LoadFailure>,
 ) -> tokio::task::JoinHandle<()> {
-    let mut player_events = player.events();
+    let mut player_events = engine.events();
     let event_sender = events.clone();
-    let playback = player.clone();
+    let engine = engine.clone();
     tokio::spawn(async move {
         let mut key_check = KeyCheck::default();
         let mut asking = None;
@@ -4629,11 +4665,11 @@ fn observe_playback(
             };
             let Some(event) = event else { break };
             if let Some(track) = key_check.observe(&event) {
-                let playback = playback.clone();
+                let engine = engine.clone();
                 abort_task(&mut asking);
                 asking = Some(tokio::spawn(async move {
                     let uri = track.to_string();
-                    (uri, playback.key_refused(track).await)
+                    (uri, engine.key_refused(track).await)
                 }));
             } else if key_check.account_plays {
                 abort_task(&mut asking);
@@ -4668,21 +4704,21 @@ async fn report_plays_on(store: &BlockingStore) -> bool {
 /// listener turned that on. The setting is read before each send, so turning
 /// it off stops the reports at once.
 fn observe_listens(
-    player: &Playback,
+    engine: &LibrespotEngine,
+    session: PlaybackSession,
     store: BlockingStore,
     play_context: tokio::sync::watch::Receiver<Option<PlayContext>>,
 ) -> ListenObserver {
-    let mut player_events = player.events();
+    let mut player_events = engine.events();
     let (flush, mut flushed) = tokio::sync::oneshot::channel();
     let (listens, mut finished) = tokio::sync::mpsc::unbounded_channel();
-    let playback = player.clone();
     let reports = tokio::spawn(async move {
         let mut reporter = Reporter::default();
         while let Some(listen) = finished.recv().await {
             if !report_plays_on(&store).await {
                 continue;
             }
-            let reported = playback
+            let reported = session
                 .report_listen(&mut reporter, &listen, || report_plays_on(&store))
                 .await;
             if let Err(error) = reported {
@@ -4837,7 +4873,7 @@ fn map_player_event(
 
 /// Starts a new play of the queue entry. History waits for a Playing event.
 fn load_context_track(
-    playback: &Option<Playback>,
+    engine: &Option<LibrespotEngine>,
     shuffle: &ShuffleState,
     tracks: &[Track],
     index: usize,
@@ -4852,16 +4888,16 @@ fn load_context_track(
         .as_deref()
         .context("track has no Spotify playback URI")?;
     let spotify_uri = SpotifyUri::from_uri(spotify_uri).context("invalid Spotify track URI")?;
-    let player = playback
+    let engine = engine
         .as_ref()
         .context("Spotify playback is not connected")?;
     send_playback_context(shuffle, tracks, index, true, events);
-    player.load(spotify_uri, true, position_ms);
+    engine.load(spotify_uri, true, position_ms);
     Ok(())
 }
 
 fn restore_context_track(
-    playback: &Option<Playback>,
+    engine: &Option<LibrespotEngine>,
     shuffle: &ShuffleState,
     tracks: &[Track],
     index: Option<usize>,
@@ -4878,16 +4914,16 @@ fn restore_context_track(
         .as_deref()
         .context("track has no Spotify playback URI")?;
     let spotify_uri = SpotifyUri::from_uri(spotify_uri).context("invalid Spotify track URI")?;
-    let player = playback
+    let engine = engine
         .as_ref()
         .context("Spotify playback is not connected")?;
     send_playback_context(shuffle, tracks, index, false, events);
-    player.load(spotify_uri, playing, position_ms);
+    engine.load(spotify_uri, playing, position_ms);
     Ok(())
 }
 
 fn restore_saved_playback(
-    playback: &Option<Playback>,
+    engine: &Option<LibrespotEngine>,
     shuffle: &ShuffleState,
     tracks: &[Track],
     index: Option<usize>,
@@ -4897,7 +4933,7 @@ fn restore_saved_playback(
     if index.is_none() {
         return Ok(());
     }
-    restore_context_track(playback, shuffle, tracks, index, position_ms, false, events)
+    restore_context_track(engine, shuffle, tracks, index, position_ms, false, events)
 }
 
 /// Per-track injected flags from the playing track onward — entry 0 is the
@@ -4971,11 +5007,11 @@ fn next_injection_seed<'a>(
 /// One radio-pipeline round-trip shared by autoplay and Smart Shuffle:
 /// apollo station URIs seeded on one track, resolved into full tracks.
 async fn recommendation_tracks(
-    player: &Playback,
+    session: &PlaybackSession,
     spotify: &Spotify,
     seed_uri: &str,
 ) -> Result<Vec<Track>> {
-    let uris = player.radio_track_uris(seed_uri).await?;
+    let uris = session.radio_track_uris(seed_uri).await?;
     spotify.resolve_playable_track_uris(&uris).await
 }
 
@@ -5783,7 +5819,7 @@ mod tests {
         // Nothing in flight: plays run straight through.
         assert!(!PlaybackConnection::default().is_connecting());
 
-        // A connect attempt with no player yet is the connecting window.
+        // A connect attempt with no session yet is the connecting window.
         let mut connection = PlaybackConnection::default();
         connection
             .connect
@@ -5847,7 +5883,7 @@ mod tests {
         // reconnect_pending note left over for the health tick.
         connection.reconnect_pending = true;
         assert!(!connection.is_connecting());
-        // The player-exists case is not constructible here: a `Playback`
+        // The session-exists case is not constructible here: a `PlaybackSession`
         // needs a live Spotify session, so it is covered by the
         // play-context hold check, which reads the same predicate.
     }

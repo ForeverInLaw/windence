@@ -1,31 +1,20 @@
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use async_channel as async_chan;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use keyring::Entry;
 use librespot::{
     core::{
-        SpotifyId, SpotifyUri, audio_key::AudioKeyError, authentication::Credentials,
-        config::SessionConfig, dealer::Subscription, dealer::protocol::Message as DealerMessage,
-        session::Session,
+        SpotifyId, SpotifyUri, authentication::Credentials, config::SessionConfig,
+        dealer::Subscription, dealer::protocol::Message as DealerMessage, session::Session,
     },
-    metadata::audio::AudioItem,
     oauth::OAuthClientBuilder,
-    playback::{
-        SAMPLE_RATE,
-        config::{PlayerConfig, VolumeCtrl},
-        mixer::{self, Mixer, MixerConfig},
-        player::{Player, PlayerEventChannel},
-    },
+    playback::SAMPLE_RATE,
     protocol::{
         connect::PutStateReason,
         extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery},
@@ -41,7 +30,7 @@ use oauth2::{
 use tokio::net::TcpListener;
 
 use crate::{
-    audio::{self, NarrationClip},
+    audio::NarrationClip,
     connect, credential_worker, dj, feed, listening, model, narration,
     oauth_callback::receive_callback,
     oauth_page::{OAuthStep, success_page},
@@ -132,21 +121,12 @@ impl PlaybackAuthorization {
     }
 }
 
+/// The connection to Spotify that librespot holds: the library, Home, radio,
+/// the DJ's lines and what is reported to the account. It makes no sound; that
+/// is the engine's part, see [`crate::engine`].
 #[derive(Clone)]
-pub struct Playback {
-    player: Arc<Player>,
-    mixer: Arc<dyn Mixer>,
+pub struct PlaybackSession {
     session: Session,
-    /// Lines waiting to be spoken. The output device only exists on the
-    /// player's own thread, so everything audible reaches it this way.
-    narration: async_chan::Sender<NarrationClip>,
-    /// Raised when the listener interrupts, so a line still being handed
-    /// to the device is dropped rather than played out first. Cleared by
-    /// the next line, which is a fresh intent to speak.
-    narration_interrupted: Arc<AtomicBool>,
-    /// Raised before a load or a seek, so the sink does not log the silence
-    /// they cause as a playback fault.
-    silence_expected: Arc<AtomicBool>,
     /// Narration synthesis answers with a redirect that must be read, not
     /// followed, so this client is configured differently from the
     /// session's own.
@@ -170,7 +150,7 @@ pub(crate) struct CuratedPlaylist {
     content: playlist4_external::SelectedListContent,
 }
 
-impl Playback {
+impl PlaybackSession {
     /// Spotify's account ID confirmed by the playback session's authentication.
     pub(crate) fn account_id(&self) -> String {
         self.session.username()
@@ -285,35 +265,8 @@ impl Playback {
             .connect(Credentials::with_access_token(access_token), false)
             .await
             .context("librespot could not connect to Spotify")?;
-        let mixer = mixer::find(None).context("no supported audio mixer is available")?(
-            MixerConfig::default(),
-        )?;
-        let volume = mixer.get_soft_volume();
-        let player_config = PlayerConfig {
-            position_update_interval: Some(Duration::from_millis(250)),
-            ..PlayerConfig::default()
-        };
-        let (narration_sender, narration) = async_chan::unbounded();
-        let sink_mixer = mixer.clone();
-        let narration_interrupted = Arc::new(AtomicBool::new(false));
-        let sink_interrupted = narration_interrupted.clone();
-        let silence_expected = Arc::new(AtomicBool::new(false));
-        let sink_silence_expected = silence_expected.clone();
-        let player = Player::new(player_config, session.clone(), volume, move || {
-            audio::open(
-                narration.clone(),
-                sink_mixer.get_soft_volume(),
-                sink_interrupted.clone(),
-                sink_silence_expected.clone(),
-            )
-        });
         Ok(Self {
-            player,
-            mixer,
             session,
-            narration: narration_sender,
-            narration_interrupted,
-            silence_expected,
             http: oauth2_reqwest::ClientBuilder::new()
                 .redirect(oauth2_reqwest::redirect::Policy::none())
                 .build()
@@ -322,74 +275,9 @@ impl Playback {
         })
     }
 
-    pub fn load(&self, spotify_uri: SpotifyUri, playing: bool, position_ms: u32) {
-        self.silence_expected.store(true, Ordering::Relaxed);
-        self.player.load(spotify_uri, playing, position_ms);
-    }
-
-    pub fn play(&self) {
-        // Carrying on lifts the silence a pause put on the DJ, so a line
-        // queued just before it is still spoken.
-        self.narration_interrupted.store(false, Ordering::Relaxed);
-        self.player.play();
-    }
-
-    pub fn pause(&self) {
-        self.silence_narration();
-        self.player.pause();
-    }
-
-    pub fn seek(&self, position_ms: u32) {
-        self.silence_narration();
-        self.silence_expected.store(true, Ordering::Relaxed);
-        self.player.seek(position_ms);
-    }
-
-    pub fn set_volume(&self, volume: f32) {
-        self.mixer
-            .set_volume((volume.clamp(0., 1.) * f32::from(VolumeCtrl::MAX_VOLUME)) as u16);
-    }
-
-    pub fn stop(&self) {
-        self.silence_narration();
-        self.player.stop();
-    }
-
-    pub fn events(&self) -> PlayerEventChannel {
-        self.player.get_player_event_channel()
-    }
-
-    /// Asks Spotify for a track's key, only to learn whether it is refused. No
-    /// answer, or no way to ask, does not count as a refusal.
-    ///
-    /// librespot 0.8 reports a refused key as an ordinary unavailable track,
-    /// and only after it has downloaded the whole file. Replace this with its
-    /// own event once a release has one (librespot#1799).
-    pub(crate) async fn key_refused(&self, uri: SpotifyUri) -> bool {
-        if !matches!(uri, SpotifyUri::Track { .. }) {
-            return false;
-        }
-        let Ok(item) = AudioItem::get_file(&self.session, uri).await else {
-            return false;
-        };
-        // A track blocked in this country, or one replaced by another
-        // release, says nothing about the account.
-        if item.availability.is_err() {
-            return false;
-        }
-        let (Ok(track), Some(file)) = (
-            SpotifyId::try_from(&item.track_id),
-            item.files.values().next(),
-        ) else {
-            return false;
-        };
-        let answer = self.session.audio_key().request(track, *file).await;
-        answer.is_err_and(|error| {
-            matches!(
-                error.error.downcast_ref::<AudioKeyError>(),
-                Some(AudioKeyError::AesKey)
-            )
-        })
+    /// The librespot session itself, for the engine that plays through it.
+    pub(crate) fn librespot(&self) -> Session {
+        self.session.clone()
     }
 
     pub fn is_connected(&self) -> bool {
@@ -865,23 +753,6 @@ impl Playback {
             .context("narration decoding did not finish")?
     }
 
-    /// Hands a decoded line to the output device, which speaks it before
-    /// the next song. Nothing waits on it: a line that cannot be queued is
-    /// simply not spoken.
-    pub(crate) fn speak(&self, clip: NarrationClip) {
-        // A line to say clears whatever interrupted the one before it.
-        self.narration_interrupted.store(false, Ordering::Relaxed);
-        let _ = self.narration.try_send(clip);
-    }
-
-    /// Cuts a line short. The device is only ever a fraction of a second
-    /// ahead while speaking, so the voice stops about as fast as the music
-    /// does. Skipping is the caller that needs this: it moves the player
-    /// without pausing or stopping it.
-    pub(crate) fn silence_narration(&self) {
-        self.narration_interrupted.store(true, Ordering::Relaxed);
-    }
-
     /// Resolves track uris into the tracks a list can show, in the order
     /// asked, minus any the server does not serve. DJ sessions and the
     /// internal-protocol playlists name songs by uri only, so everything
@@ -1171,7 +1042,7 @@ pub async fn delete_playback_refresh_token() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PLAYBACK_CLIENT_ID, PLAYBACK_REDIRECT_URI, Playback, extract_track_uris,
+        PLAYBACK_CLIENT_ID, PLAYBACK_REDIRECT_URI, PlaybackSession, extract_track_uris,
         validate_refresh_token,
     };
 
@@ -1186,7 +1057,7 @@ mod tests {
 
     #[tokio::test]
     async fn prepared_authorization_has_pkce_state_and_expected_redirect() {
-        let authorization = Playback::prepare_authorization().await.unwrap();
+        let authorization = PlaybackSession::prepare_authorization().await.unwrap();
         let url = url::Url::parse(authorization.url()).unwrap();
         let parameters = url
             .query_pairs()
