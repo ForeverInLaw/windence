@@ -170,6 +170,7 @@ impl Workspace {
             session::SessionEvent::Restarted => self.restart_navigation(window, cx),
             session::SessionEvent::Ready => {
                 self.last_error = None;
+                self.offer_soloist(cx);
                 cx.notify();
             }
             session::SessionEvent::LoggedOut => {

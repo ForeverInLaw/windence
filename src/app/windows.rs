@@ -38,12 +38,11 @@ pub(super) fn sync_windows(cx: &mut App) {
         return;
     }
     match desired_windows(state, services::AppServices::has_been_ready(cx)) {
-        DesiredWindows::MainOnly => {
-            if services::AppServices::main_window(cx).is_none() {
-                open_main_window(cx);
-            }
-            unlock_and_close_onboarding(cx);
+        // Someone who has just signed in sets the player up before they go on.
+        DesiredWindows::MainOnly
+            if services::AppServices::onboarding_window(cx).is_some() && player_needs_setup(cx) => {
         }
+        DesiredWindows::MainOnly => finish_onboarding(cx),
         // Main stays however the listener left it; only sign-in is required.
         DesiredWindows::MainWithOnboarding => {
             ensure_onboarding_window(cx);
@@ -54,6 +53,19 @@ pub(super) fn sync_windows(cx: &mut App) {
             close_window(services::AppServices::take_main_window(cx), cx);
         }
     }
+}
+
+fn player_needs_setup(cx: &App) -> bool {
+    services::AppServices::preferences(cx).player != Some(PlayerChoice::BuiltIn)
+        && !services::AppServices::soloist(cx).read(cx).installed()
+}
+
+/// Puts the main window in the place of the sign-in window.
+pub(super) fn finish_onboarding(cx: &mut App) {
+    if services::AppServices::main_window(cx).is_none() {
+        open_main_window(cx);
+    }
+    unlock_and_close_onboarding(cx);
 }
 
 /// Picks the first window from what the store says about credentials, before
@@ -385,6 +397,8 @@ impl OnboardingWindow {
                             .update(cx, |session, cx| session.cancel_app_change(cx));
                     }
                     onboarding::OnboardingEvent::ClearError => this.last_error = None,
+                    // This window is in use until the event is dealt with.
+                    onboarding::OnboardingEvent::PlayerReady => cx.defer(finish_onboarding),
                     onboarding::OnboardingEvent::Notice((message, severity)) => {
                         this.show_notice(message.clone(), *severity, cx)
                     }

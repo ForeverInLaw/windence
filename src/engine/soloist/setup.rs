@@ -57,11 +57,11 @@ impl Installation {
 
     /// When the build stops working, or `None` if Soloist is not set up.
     pub fn expires(&self) -> Option<DateTime<Utc>> {
-        let built = std::fs::metadata(self.program()).ok()?.modified().ok()?;
-        DateTime::<Utc>::from(built).checked_add_days(BUILD_LIFETIME)
+        DateTime::<Utc>::from(build_date(&self.program())?).checked_add_days(BUILD_LIFETIME)
     }
 
-    /// Gets the newest build. Without a `key` the saved one stays in use.
+    /// Gets the newest build. Without a `key` this is an update: the saved key
+    /// stays in use, and nothing changes if there is no newer build.
     /// `running` is ended only once the new build is ready to replace it.
     pub(crate) async fn install(
         &self,
@@ -79,6 +79,10 @@ impl Installation {
         tokio::task::spawn_blocking(move || unpack(&archive, &target))
             .await?
             .context("could not unpack Soloist")?;
+        if key.is_none() && build_date(&downloaded) <= build_date(&self.program()) {
+            std::fs::remove_file(&downloaded)?;
+            return Ok(());
+        }
         if let Some(running) = running {
             running.quit().await;
         }
@@ -107,6 +111,10 @@ impl Installation {
 /// Whether Soloist would take this as a key. Only Spotify can tell if it works.
 pub fn valid_key(key: &str) -> bool {
     (1..=4096).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn build_date(program: &Path) -> Option<SystemTime> {
+    std::fs::metadata(program).ok()?.modified().ok()
 }
 
 async fn download() -> Result<Vec<u8>> {

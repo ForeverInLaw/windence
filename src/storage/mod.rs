@@ -31,6 +31,15 @@ pub enum ThemePreference {
     Dark,
 }
 
+/// What makes the sound.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlayerChoice {
+    /// Spotify's own player, once it is set up.
+    Soloist,
+    /// The player that comes with Windence.
+    BuiltIn,
+}
+
 /// The volume a listener who has never touched the slider gets.
 pub const DEFAULT_VOLUME: f32 = 0.72;
 
@@ -42,6 +51,8 @@ pub struct AppPreferences {
     /// Adds songs played here to the Spotify history. Off unless the listener
     /// turns it on, see `docs/adr/0010-report-listens-to-spotify-history.md`.
     pub report_plays: bool,
+    /// `None` until the listener has been asked.
+    pub player: Option<PlayerChoice>,
     /// Playback volume, 0.0 to 1.0.
     pub volume: f32,
 }
@@ -54,6 +65,7 @@ impl Default for AppPreferences {
             // Autoplay is on unless the listener turned it off.
             autoplay: true,
             report_plays: false,
+            player: None,
             volume: DEFAULT_VOLUME,
         }
     }
@@ -408,6 +420,11 @@ impl Store {
         };
         let autoplay = self.preference("autoplay")?.as_deref() != Some("false");
         let report_plays = self.preference("report_plays")?.as_deref() == Some("true");
+        let player = match self.preference("player")?.as_deref() {
+            Some("soloist") => Some(PlayerChoice::Soloist),
+            Some("built_in") => Some(PlayerChoice::BuiltIn),
+            _ => None,
+        };
         // A value that is missing, unparsable or out of range is not
         // trusted: the slider only ever spans 0.0 to 1.0.
         let volume = self
@@ -420,6 +437,7 @@ impl Store {
             theme,
             autoplay,
             report_plays,
+            player,
             volume,
         })
     }
@@ -436,6 +454,14 @@ impl Store {
 
     pub fn set_report_plays(&mut self, report_plays: bool) -> Result<()> {
         self.set_preference("report_plays", if report_plays { "true" } else { "false" })
+    }
+
+    pub fn set_player(&mut self, player: PlayerChoice) -> Result<()> {
+        let value = match player {
+            PlayerChoice::Soloist => "soloist",
+            PlayerChoice::BuiltIn => "built_in",
+        };
+        self.set_preference("player", value)
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool) -> Result<()> {
@@ -1020,10 +1046,12 @@ fn relocate_legacy_windows_database(data_dir: &Path) {
 #[cfg(test)]
 mod tests {
     #[cfg(not(target_os = "windows"))]
-    use super::{AppPreferences, DEFAULT_VOLUME, LibraryFingerprint, Store, ThemePreference};
+    use super::{
+        AppPreferences, DEFAULT_VOLUME, LibraryFingerprint, PlayerChoice, Store, ThemePreference,
+    };
     #[cfg(target_os = "windows")]
     use super::{
-        AppPreferences, DEFAULT_VOLUME, LibraryFingerprint, Store, ThemePreference,
+        AppPreferences, DEFAULT_VOLUME, LibraryFingerprint, PlayerChoice, Store, ThemePreference,
         relocate_legacy_windows_database,
     };
     use crate::model::{Playlist, Provider, QueueItem, Track};
@@ -1145,6 +1173,7 @@ mod tests {
         store.set_theme_preference(ThemePreference::Dark).unwrap();
         store.set_autoplay(false).unwrap();
         store.set_report_plays(true).unwrap();
+        store.set_player(PlayerChoice::BuiltIn).unwrap();
         store.set_volume(0.4).unwrap();
         assert_eq!(
             store.preferences().unwrap(),
@@ -1153,6 +1182,7 @@ mod tests {
                 theme: ThemePreference::Dark,
                 autoplay: false,
                 report_plays: true,
+                player: Some(PlayerChoice::BuiltIn),
                 volume: 0.4,
             }
         );

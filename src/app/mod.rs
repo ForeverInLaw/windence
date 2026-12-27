@@ -36,7 +36,7 @@ use spotify_gpui_client::{
     search_query::SearchQuery,
     shuffle::{ContextKind, ShuffleMode},
     spotify::{self, ClientIdSource, valid_client_id},
-    storage::{AppPreferences, Store, ThemePreference},
+    storage::{AppPreferences, PlayerChoice, Store, ThemePreference},
 };
 
 use library_pages::LibrarySection;
@@ -452,6 +452,9 @@ enum Notice {
     RadioPending,
     /// Why playback stopped. Music that plays again resolves it.
     PlaybackStopped(StopReason),
+    /// Tells someone who has used Windence before that they can move to
+    /// Soloist. Shown once.
+    SoloistOffer,
     /// Tied to no later event, so the banner itself has to let it go.
     Timed(NoticeItem),
 }
@@ -475,7 +478,7 @@ struct ArmedNotice {
 impl Notice {
     fn severity(&self) -> Option<NoticeSeverity> {
         match self {
-            Notice::RadioPending => None,
+            Notice::RadioPending | Notice::SoloistOffer => None,
             Notice::PlaybackStopped(_) => Some(NoticeSeverity::Failure),
             Notice::Timed(item) => Some(item.severity),
         }
@@ -486,6 +489,7 @@ impl Notice {
         match self {
             Notice::RadioPending => STARTING_RADIO_MESSAGE.to_owned(),
             Notice::PlaybackStopped(reason) => reason.to_string(),
+            Notice::SoloistOffer => SOLOIST_OFFER.to_owned(),
             Notice::Timed(item) => item.message.clone(),
         }
     }
@@ -496,6 +500,8 @@ impl Notice {
         self.severity() == Some(NoticeSeverity::Confirmation)
     }
 }
+
+const SOLOIST_OFFER: &str = "Windence can now play through Soloist, Spotify's own player";
 
 /// What the radio request notice says while the backend works on it.
 const STARTING_RADIO_MESSAGE: &str = "Starting track radio…";

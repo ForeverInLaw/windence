@@ -62,6 +62,7 @@ impl Stream {
                 playback_snapshot: None,
                 playback_credentials_invalidated: false,
                 soloist: None,
+                player: None,
             },
             events,
             unavailable,

@@ -1,8 +1,13 @@
 use super::{initialize, settle, track, workspace};
 use crate::app::{appearance::Appearance, assets, page::PageEvent, services::AppServices, windows};
 use gpui_kit::component::Theme;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{HeadlessAppContext, NoopTextSystem};
-use spotify_gpui_client::{backend::BackendCommand, model, storage::ThemePreference};
+use spotify_gpui_client::{
+    backend::{BackendCommand, BackendEvent},
+    model,
+    storage::{PlayerChoice, ThemePreference},
+};
 use std::sync::Arc;
 
 fn context() -> HeadlessAppContext {
@@ -111,4 +116,56 @@ fn reopening_a_workspace_keeps_process_playback_and_routes_home_events_once() {
     };
     assert_eq!(source_id, "artist-1");
     assert!(backend.commands.try_recv().is_err());
+}
+
+/// Signs in through the sign-in window, up to the choice of a player.
+fn signed_in(cx: &mut HeadlessAppContext) -> gpui_kit::AnyWindowHandle {
+    let sign_in = cx.update(|cx| {
+        windows::ensure_onboarding_window(cx);
+        super::ready(cx);
+        windows::sync_windows(cx);
+        assert!(AppServices::main_window(cx).is_none());
+        AppServices::onboarding_window(cx).expect("the sign-in window asks for a player")
+    });
+    settle(cx, sign_in);
+    sign_in
+}
+
+#[test]
+fn signing_in_goes_on_to_the_player_and_then_to_the_main_window() {
+    let mut cx = context();
+    let mut backend = cx.update(|cx| initialize(cx, ThemePreference::Dark));
+    let sign_in = signed_in(&mut cx);
+    cx.update_window(sign_in, |_, window, cx| {
+        window.click("onboarding-built-in-player", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(matches!(
+        backend.commands.try_recv(),
+        Ok(BackendCommand::UsePlayer(PlayerChoice::BuiltIn))
+    ));
+    cx.update(|cx| {
+        assert!(AppServices::onboarding_window(cx).is_none());
+        assert!(AppServices::main_window(cx).is_some());
+    });
+}
+
+#[test]
+fn the_main_window_opens_once_soloist_is_signed_in() {
+    let mut cx = context();
+    let _backend = cx.update(|cx| initialize(cx, ThemePreference::Dark));
+    signed_in(&mut cx);
+    let mut soloist = |event| {
+        cx.update(|cx| {
+            let soloist = AppServices::soloist(cx);
+            soloist.update(cx, |soloist, cx| soloist.handle_backend_event(event, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| AppServices::main_window(cx).is_some())
+    };
+    let expires = Some(chrono::Utc::now() + chrono::TimeDelta::days(80));
+    assert!(!soloist(BackendEvent::SoloistInstalled { expires }));
+    assert!(!soloist(BackendEvent::SoloistSignedIn(Some(false))));
+    assert!(soloist(BackendEvent::SoloistSignedIn(Some(true))));
 }

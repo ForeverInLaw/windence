@@ -1,5 +1,5 @@
 use super::*;
-use spotify_gpui_client::backend::StopReason;
+use spotify_gpui_client::{backend::StopReason, storage::PlayerChoice};
 
 impl Fixture {
     fn soloist_event(&mut self, event: BackendEvent) {
@@ -8,6 +8,13 @@ impl Fixture {
             let rest = soloist.update(cx, |soloist, cx| soloist.handle_backend_event(event, cx));
             assert!(rest.is_none());
         });
+    }
+
+    fn chosen_player(&mut self) -> PlayerChoice {
+        match self.backend.commands.try_recv().expect("player command") {
+            BackendCommand::UsePlayer(player) => player,
+            other => panic!("expected a player, got {other:?}"),
+        }
     }
 
     fn shows(&mut self, id: &'static str) -> bool {
@@ -24,6 +31,9 @@ fn installed(days: i64) -> BackendEvent {
 #[test]
 fn a_pasted_key_sets_soloist_up_and_leaves_the_field() {
     let mut fixture = Fixture::new(true);
+    assert!(!fixture.shows("soloist-set-up"));
+    fixture.update(|window, cx| window.click("settings-player-soloist", cx));
+    assert_eq!(fixture.chosen_player(), PlayerChoice::Soloist);
     fixture.update(|window, cx| window.click("soloist-set-up", cx));
     assert!(fixture.shows("soloist-error"));
     fixture.no_commands();
@@ -101,6 +111,22 @@ fn a_refused_key_leads_to_the_soloist_settings() {
 
     stop(&mut fixture, StopReason::KeyRefused);
     fixture.update(|window, cx| window.click("set-up-soloist", cx));
+    assert_eq!(fixture.chosen_player(), PlayerChoice::Soloist);
     assert!(fixture.route() == Route::Settings);
+    assert!(fixture.shows("soloist-set-up"));
     assert!(!fixture.shows("action-notice"));
+}
+
+#[test]
+fn someone_already_signed_in_is_offered_soloist_once() {
+    let mut fixture = Fixture::new(false);
+    let absent = || BackendEvent::SoloistInstalled { expires: None };
+    fixture.soloist_event(absent());
+    assert_eq!(fixture.chosen_player(), PlayerChoice::BuiltIn);
+    assert!(fixture.shows("set-up-soloist"));
+
+    fixture.update(|window, cx| window.click("dismiss-action-notice", cx));
+    fixture.soloist_event(absent());
+    assert!(!fixture.shows("action-notice"));
+    fixture.no_commands();
 }

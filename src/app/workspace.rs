@@ -99,6 +99,7 @@ impl Workspace {
                 if let Some(warning) = soloist.read(cx).expiry_warning() {
                     this.show_notice(warning, NoticeSeverity::Failure, cx);
                 }
+                this.offer_soloist(cx);
             },
         ));
         let session = services::AppServices::session(cx);
@@ -311,6 +312,22 @@ impl Workspace {
         }
     }
 
+    /// Offers Soloist once to someone who was signed in before it became the
+    /// default. They keep the built-in player unless they take the offer.
+    pub(super) fn offer_soloist(&mut self, cx: &mut Context<Self>) {
+        let asked = services::AppServices::preferences(cx).player.is_some();
+        // The sign-in window asks on its own.
+        let signing_in = services::AppServices::onboarding_window(cx).is_some();
+        let soloist = services::AppServices::soloist(cx);
+        if asked || signing_in || soloist.read(cx).installed() || !self.session.read(cx).is_ready()
+        {
+            return;
+        }
+        if soloist.update(cx, |soloist, cx| soloist.choose(PlayerChoice::BuiltIn, cx)) {
+            self.set_notice(Notice::SoloistOffer, cx);
+        }
+    }
+
     /// Shows a notice that no backend event will resolve. A confirmation
     /// arms a timer that dismisses it; the timer only ever closes the exact
     /// notice it was armed for, so a notice that replaces it is safe.
@@ -377,10 +394,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let notice = self.action_notice.as_ref()?;
-        let action = matches!(notice, Notice::PlaybackStopped(StopReason::KeyRefused)).then(|| {
+        let action = matches!(
+            notice,
+            Notice::PlaybackStopped(StopReason::KeyRefused) | Notice::SoloistOffer
+        )
+        .then(|| {
             components::settings_button(palette, "set-up-soloist", "Set up Soloist").on_click(
                 cx.listener(|this, _, _, cx| {
                     this.action_notice = None;
+                    services::AppServices::soloist(cx).update(cx, |soloist, cx| {
+                        soloist.choose(PlayerChoice::Soloist, cx);
+                    });
                     this.open_settings(cx);
                 }),
             )
