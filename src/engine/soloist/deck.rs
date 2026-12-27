@@ -21,8 +21,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 /// After this many failed starts in a row the tracks are not the problem.
 const MAX_FAILED_STARTS: u32 = 3;
-/// Soloist connects to Windence before it has signed in to Spotify.
-const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(12);
+/// Soloist connects to Windence before it has signed in to Spotify, and the
+/// first sign-in takes a while.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long Soloist gets to say what it is doing after a track is overdue.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(6);
 /// No tick for this long means that the computer slept, and the music too.

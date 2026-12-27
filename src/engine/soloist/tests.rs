@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message as Frame};
 
 use super::{
-    EngineEvent, SoloistEngine, Source,
+    EngineEvent, SignIn, SoloistEngine, Source,
     deck::{Deck, Step},
     protocol::{Clock, Command, Message},
 };
@@ -330,7 +330,7 @@ fn a_start_waits_for_the_sign_in_and_then_says_that_it_is_missing() {
 
     player.hears(signed_out);
     player.load(TWO, 0);
-    player.wait(Duration::from_secs(13));
+    player.wait(Duration::from_secs(21));
     assert!(matches!(
         player.changes().last(),
         Some(EngineEvent::Failed { reason, .. }) if reason.contains("device list")
@@ -606,12 +606,12 @@ async fn a_lost_connection_stops_playback_and_play_opens_a_new_one() {
 async fn quitting_ends_the_engine_for_every_handle() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let engine = SoloistEngine::run(Source::Port(listener.local_addr().unwrap().port()));
-    let mut signed_in = engine.signed_in();
+    let mut sign_in = engine.sign_in();
     let other = engine.clone();
     other.load(ONE.into(), true, 0);
     let _socket = answer_a_play(&listener).await;
-    signed_in
-        .wait_for(|known| *known == Some(true))
+    sign_in
+        .wait_for(|known| *known == SignIn::Done)
         .await
         .unwrap();
 

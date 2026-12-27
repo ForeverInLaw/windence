@@ -13,7 +13,7 @@ use std::{fs, path::Path};
 /// `docs/adr/0006-library-order-and-pins-from-the-internal-protocol.md` and
 /// `docs/adr/0010-report-listens-to-spotify-history.md`, which says which two
 /// differ from that copy.
-const PROTO_FILES: [&str; 12] = [
+const PROTO_FILES: [&str; 13] = [
     "collection2v2.proto",
     "recently_played_backend.proto",
     "RawCoreStream.proto",
@@ -26,6 +26,8 @@ const PROTO_FILES: [&str; 12] = [
     "context_monotonic_clock.proto",
     "context_sdk.proto",
     "context_time.proto",
+    // Ours, not librespot's.
+    "soloist_sign_in.proto",
 ];
 
 fn generate_protobuf() {

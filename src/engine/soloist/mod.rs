@@ -4,6 +4,7 @@
 mod deck;
 mod protocol;
 mod setup;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 
@@ -22,14 +23,18 @@ use tokio::{
         mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
         watch,
     },
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message as Frame};
 
-pub use self::setup::{Installation, valid_key};
+use self::sign_in::Said;
 use self::{
     deck::{Deck, Step},
     protocol::{Clock, Message},
+};
+pub use self::{
+    setup::{Installation, valid_key},
+    sign_in::{Account, CodeRequest, SignIn},
 };
 use super::EngineEvent;
 
@@ -62,26 +67,25 @@ enum Order {
 #[derive(Clone)]
 pub struct SoloistEngine {
     orders: UnboundedSender<Order>,
-    signed_in: watch::Receiver<Option<bool>>,
+    sign_in: watch::Receiver<SignIn>,
 }
 
 impl SoloistEngine {
     /// Starts the program right away, so that it can be chosen in the Spotify
     /// app before anything is played.
-    pub(super) fn start(installation: Installation) -> Self {
-        Self::run(Source::Installed(installation))
+    pub(super) fn start(installation: Installation, account: Account) -> Self {
+        Self::run(Source::Installed(installation, account))
     }
 
     fn run(source: Source) -> Self {
         let (orders, received) = unbounded_channel();
-        let (tell_signed_in, signed_in) = watch::channel(None);
-        tokio::spawn(run(source, received, tell_signed_in));
-        Self { orders, signed_in }
+        let (tell_sign_in, sign_in) = watch::channel(SignIn::default());
+        tokio::spawn(run(source, received, tell_sign_in));
+        Self { orders, sign_in }
     }
 
-    /// Whether Soloist is signed in to Spotify. `None` while it is not running.
-    pub(crate) fn signed_in(&self) -> watch::Receiver<Option<bool>> {
-        self.signed_in.clone()
+    pub(crate) fn sign_in(&self) -> watch::Receiver<SignIn> {
+        self.sign_in.clone()
     }
 
     /// Ends the program for good and waits until it has let go of its files.
@@ -142,7 +146,7 @@ impl SoloistEngine {
 /// Where Soloist comes from.
 #[derive(Clone)]
 enum Source {
-    Installed(Installation),
+    Installed(Installation, Account),
     /// One that already listens on this local port.
     #[cfg(test)]
     Port(u16),
@@ -153,6 +157,8 @@ struct Link {
     socket: WebSocketStream<TcpStream>,
     program: Option<Program>,
     clock: Clock,
+    /// The attempt to sign Soloist in, empty once it is over.
+    signing_in: JoinSet<Result<()>>,
 }
 
 struct Program {
@@ -163,12 +169,16 @@ struct Program {
 
 impl Link {
     async fn open(source: Source) -> Result<Self> {
+        let mut signing_in = JoinSet::new();
         let (port, mut program) = match source {
-            Source::Installed(installation) => {
+            Source::Installed(installation, account) => {
                 // Soloist can pick a port itself, but the format of the file
                 // it writes the number to is not documented.
                 let port = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
-                (port, Some(Program::start(&installation, port)?))
+                let (tell, said) = unbounded_channel();
+                let program = Program::start(&installation, port, tell)?;
+                signing_in.spawn(sign_in::sign_in(said, account));
+                (port, Some(program))
             }
             #[cfg(test)]
             Source::Port(port) => (port, None),
@@ -186,6 +196,7 @@ impl Link {
                         socket,
                         program,
                         clock: Clock::default(),
+                        signing_in,
                     });
                 }
                 Err(error) if Instant::now() >= deadline => {
@@ -231,6 +242,24 @@ impl Link {
         match tokio::time::timeout(EXIT_TIMEOUT, exited(&mut self.program)).await {
             Ok(Ok(status)) => exit_reason(status, false),
             _ => "The connection to Soloist was lost",
+        }
+    }
+
+    /// How far the sign-in is, going by what Soloist says about it.
+    fn sign_in(&mut self, signed_in: Option<bool>) -> SignIn {
+        while let Some(ended) = self.signing_in.try_join_next() {
+            if let Ok(Err(error)) = ended {
+                log::warn!("soloist: could not sign in: {error:#}");
+            }
+        }
+        match signed_in {
+            None => SignIn::NotRunning,
+            Some(true) => {
+                self.signing_in.abort_all();
+                SignIn::Done
+            }
+            Some(false) if self.signing_in.is_empty() => SignIn::NeedsSpotifyApp,
+            Some(false) => SignIn::InProgress,
         }
     }
 
@@ -282,9 +311,9 @@ fn command(program: &Path) -> tokio::process::Command {
 }
 
 impl Program {
-    fn start(installation: &Installation, port: u16) -> Result<Self> {
+    fn start(installation: &Installation, port: u16, said: UnboundedSender<Said>) -> Result<Self> {
         let path = installation.program();
-        let child = command(&path)
+        let mut child = command(&path)
             .args([
                 "--device-name",
                 DEVICE_NAME,
@@ -296,8 +325,18 @@ impl Program {
             .arg(installation.data())
             .arg("--cache-dir")
             .arg(installation.cache())
+            // Says where the sign-in is taken.
+            .arg("--verbose")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("could not start Soloist from {}", path.display()))?;
+        if let Some(output) = child.stdout.take() {
+            tokio::spawn(sign_in::listen(output, said.clone()));
+        }
+        if let Some(output) = child.stderr.take() {
+            tokio::spawn(sign_in::listen(output, said));
+        }
         Ok(Self {
             #[cfg(target_os = "windows")]
             _job: job::Job::holding(&child)?,
@@ -348,11 +387,7 @@ mod job {
     }
 }
 
-async fn run(
-    source: Source,
-    mut orders: UnboundedReceiver<Order>,
-    signed_in: watch::Sender<Option<bool>>,
-) {
+async fn run(source: Source, mut orders: UnboundedReceiver<Order>, sign_in: watch::Sender<SignIn>) {
     let mut deck = Deck::default();
     let mut reports: Vec<UnboundedSender<EngineEvent>> = Vec::new();
     let mut link: Option<Link> = None;
@@ -390,10 +425,10 @@ async fn run(
             },
             _ = ticks.tick() => deck.tick(Instant::now()),
         }
-        signed_in.send_if_modified(|known| {
-            let now = deck.signed_in();
-            std::mem::replace(known, now) != now
-        });
+        let now = link
+            .as_mut()
+            .map_or(SignIn::NotRunning, |link| link.sign_in(deck.signed_in()));
+        sign_in.send_if_modified(|known| std::mem::replace(known, now) != now);
         for step in deck.take_steps() {
             match step {
                 Step::Reopen => {

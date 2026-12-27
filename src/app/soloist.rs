@@ -2,7 +2,7 @@ use super::*;
 
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use gpui_kit::TestSupportExt as _;
-use spotify_gpui_client::engine::valid_soloist_key;
+use spotify_gpui_client::engine::{SoloistSignIn, valid_soloist_key};
 
 use super::icons::CadenceIcon;
 
@@ -17,7 +17,7 @@ pub(super) struct Soloist {
     backend: BackendHandle,
     /// When the build stops working. `None` while Soloist is not set up.
     expires: Option<DateTime<Utc>>,
-    signed_in: Option<bool>,
+    sign_in: SoloistSignIn,
     /// What is being done to it now, in words.
     working: Option<&'static str>,
     error: Option<String>,
@@ -33,7 +33,7 @@ impl Soloist {
         Self {
             backend,
             expires: None,
-            signed_in: None,
+            sign_in: SoloistSignIn::default(),
             working: None,
             error: None,
         }
@@ -49,13 +49,13 @@ impl Soloist {
             BackendEvent::SoloistInstalled { expires } => {
                 self.expires = expires;
                 if expires.is_none() {
-                    self.signed_in = None;
+                    self.sign_in = SoloistSignIn::default();
                 }
                 self.working = None;
                 self.error = None;
                 cx.emit(SoloistChecked);
             }
-            BackendEvent::SoloistSignedIn(signed_in) => self.signed_in = signed_in,
+            BackendEvent::SoloistSignIn(sign_in) => self.sign_in = sign_in,
             BackendEvent::SoloistSetupFailed(error) => {
                 self.working = None;
                 self.error = Some(error);
@@ -80,7 +80,7 @@ impl Soloist {
     }
 
     pub(super) fn signed_in(&self) -> bool {
-        self.signed_in == Some(true)
+        self.sign_in == SoloistSignIn::Done
     }
 
     /// What plays the music now, or will once it is set up.
@@ -256,16 +256,19 @@ impl SoloistCard {
         expires: DateTime<Utc>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (title, detail) = if self.soloist.read(cx).signed_in == Some(false) {
-            (
+        let (title, detail) = match self.soloist.read(cx).sign_in {
+            SoloistSignIn::NeedsSpotifyApp => (
                 "Choose Windence in the Spotify app",
-                "Open Spotify on your phone, on the same network, and pick Windence from the device list.".to_owned(),
-            )
-        } else {
-            (
+                "Windence could not sign Soloist in by itself. Open Spotify on your phone, on the same network, and pick Windence from the device list.".to_owned(),
+            ),
+            SoloistSignIn::InProgress => (
+                "Signing in to Spotify…",
+                "This takes a few seconds.".to_owned(),
+            ),
+            SoloistSignIn::NotRunning | SoloistSignIn::Done => (
                 "Soloist is set up",
                 format!("This version works until {}.", day(expires)),
-            )
+            ),
         };
         div()
             .flex()
