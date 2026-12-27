@@ -129,7 +129,16 @@ impl Workspace {
             cx.subscribe_in(&artist, window, Workspace::handle_page_event),
             cx.subscribe_in(&album, window, Workspace::handle_page_event),
         ]);
-        let settings = cx.new(|cx| settings::Settings::new(cx));
+        let settings = cx.new(|cx| settings::Settings::new(window, cx));
+        let action_notice = services::AppServices::soloist(cx)
+            .read(cx)
+            .expiry_warning()
+            .map(|message| {
+                Notice::Timed(NoticeItem {
+                    message,
+                    severity: NoticeSeverity::Failure,
+                })
+            });
         subscriptions.push(cx.subscribe_in(
             &settings,
             window,
@@ -239,7 +248,7 @@ impl Workspace {
         Self {
             router: Router::new(),
             last_error: None,
-            action_notice: None,
+            action_notice,
             notice_timer_armed_for: None,
             notice_generation: 0,
             radio_request_id: 0,
@@ -368,11 +377,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let notice = self.action_notice.as_ref()?;
+        let action = matches!(notice, Notice::PlaybackStopped(StopReason::KeyRefused)).then(|| {
+            components::settings_button(palette, "set-up-soloist", "Set up Soloist").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.action_notice = None;
+                    this.open_settings(cx);
+                }),
+            )
+        });
         Some(components::action_notice_banner(
             palette,
-            notice.message().to_owned(),
+            notice.message(),
             notice.severity(),
             self.notice_generation,
+            action,
             cx.listener(|this, _, _, cx| {
                 this.action_notice = None;
                 this.notice_timer_armed_for = None;

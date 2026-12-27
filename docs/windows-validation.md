@@ -180,9 +180,20 @@ survive. Older comparison artifacts keep their original Cadence filenames.
 
 ## Soloist
 
-Soloist has no setting yet. Save its key with `soloist.exe setup-api-key`,
-close any Soloist that is running, set `WINDENCE_SOLOIST` to the full path of
-`soloist.exe` and start Windence. Choose Windence in the Spotify app once.
+Close any other Soloist that is running. Open Settings, follow the link to
+create an API key, paste it and press Set up. Then choose Windence in the
+Spotify app.
+
+- [ ] Setup downloads Soloist while the current track plays on. The music then
+      goes on through Soloist, once Windence is chosen in the Spotify app.
+      Settings ask for that choice until it is made.
+- [ ] After a restart Windence plays through Soloist without any questions.
+- [ ] Update during playback replaces Soloist, keeps the key and the sign-in,
+      and the same track goes on.
+- [ ] Setup without a network shows an error and the old player keeps working.
+- [ ] Remove deletes `%APPDATA%\Cadence\soloist` and the music goes on through
+      the built-in player. Signing out deletes the folder too.
+- [ ] Do the setup once in the Microsoft Store package as well.
 
 - [ ] A playlist plays through at least 20 tracks by itself. Each track ends
       once, the next one is the next in the queue, and no other song is heard.

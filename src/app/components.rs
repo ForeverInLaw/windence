@@ -281,6 +281,8 @@ pub(super) fn draggable_pin(row: Button, palette: CadencePalette, drag: PinDrag)
 /// A failure carries an alert icon and stays until dismissed; a confirmation
 /// goes away on its own.
 ///
+/// `action` is a button for what the listener can do about it.
+///
 /// The arrival is a drop and fade: the banner starts `EDGE_DISTANCE` above
 /// its place, transparent, and comes down on `MEDIUM`. `generation` keys the
 /// animation, so a notice replacing the one on screen starts its own
@@ -292,6 +294,7 @@ pub(super) fn action_notice_banner(
     message: String,
     severity: Option<NoticeSeverity>,
     generation: usize,
+    action: Option<Button>,
     on_dismiss: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let failure = severity == Some(NoticeSeverity::Failure);
@@ -322,6 +325,7 @@ pub(super) fn action_notice_banner(
                 banner.child(icon(CadenceIcon::CircleAlert, 18., palette.danger).flex_shrink_0())
             })
             .child(div().flex_1().min_w_0().child(message))
+            .children(action.map(|action| action.flex_shrink_0()))
             .child(
                 icon_button(
                     palette,
@@ -635,6 +639,31 @@ pub(super) fn text_menu_item(
         .text_color(rgb(palette.text))
         .hover(|style| style.bg(rgb(palette.control_hover)))
         .child(label)
+}
+
+/// The name of a setting with what it does under it.
+pub(super) fn setting_text(
+    palette: CadencePalette,
+    title: &'static str,
+    detail: impl Into<SharedString>,
+) -> Div {
+    div()
+        .min_w_0()
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(rgb(palette.text_primary))
+                .child(title),
+        )
+        .child(
+            div()
+                .mt(px(2.))
+                .text_size(px(13.))
+                .line_height(relative(1.45))
+                .text_color(rgb(palette.text_muted))
+                .child(detail.into()),
+        )
 }
 
 /// The outlined secondary button used by the setup screens and settings.

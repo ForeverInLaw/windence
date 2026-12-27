@@ -4,8 +4,6 @@
 mod librespot;
 mod soloist;
 
-use std::path::PathBuf;
-
 use ::librespot::{
     core::SpotifyUri,
     playback::player::{PlayerEvent, PlayerEventChannel},
@@ -16,11 +14,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::{audio::NarrationClip, playback::PlaybackSession};
 
 pub use self::librespot::LibrespotEngine;
-use self::soloist::SoloistEngine;
-
-/// Names the `soloist.exe` to play through instead of librespot. There is no
-/// setting for it yet: Soloist still has to be set up by hand.
-const SOLOIST_VARIABLE: &str = "WINDENCE_SOLOIST";
+pub use self::soloist::{
+    Installation as SoloistInstallation, SoloistEngine, valid_key as valid_soloist_key,
+};
 
 /// How a track is going. Every event names its track, so one that arrives
 /// after the queue has moved on can be told apart.
@@ -139,10 +135,14 @@ pub enum Engine {
 }
 
 impl Engine {
-    pub(crate) fn start(session: &PlaybackSession) -> Result<Self> {
-        if let Some(program) = std::env::var_os(SOLOIST_VARIABLE) {
+    /// Plays through Soloist when it is set up, and through librespot if not.
+    pub(crate) fn start(
+        session: &PlaybackSession,
+        soloist: Option<SoloistInstallation>,
+    ) -> Result<Self> {
+        if let Some(soloist) = soloist.filter(|soloist| soloist.expires().is_some()) {
             log::info!("playback: playing through Soloist");
-            return Ok(Self::Soloist(SoloistEngine::start(PathBuf::from(program))));
+            return Ok(Self::Soloist(SoloistEngine::start(soloist)));
         }
         LibrespotEngine::start(session.librespot()).map(Self::Librespot)
     }
@@ -158,6 +158,13 @@ impl Engine {
         match self {
             Self::Librespot(engine) => Some(engine),
             Self::Soloist(_) => None,
+        }
+    }
+
+    pub(crate) fn soloist(&self) -> Option<&SoloistEngine> {
+        match self {
+            Self::Librespot(_) => None,
+            Self::Soloist(engine) => Some(engine),
         }
     }
 

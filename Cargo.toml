@@ -50,13 +50,15 @@ serde = { version = "1.0", features = ["derive"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 serde_json = "1.0"
 flate2 = "1"
+# Unpacks the Soloist download.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 # Hashes the device id for the play report. Already in the graph through librespot.
 sha1 = "0.10"
 # Audio output. The DJ narration path in src/audio.rs rides the same sink.
 cpal = "0.18"
 ringbuf = "0.5"
 rubato = "5"
-tokio = { version = "1.53", features = ["macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.53", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 # Talks to Soloist on this computer. Same version librespot already builds.
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 url = "2.5"

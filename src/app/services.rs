@@ -13,6 +13,7 @@ pub(super) struct AppServices {
     backend: Option<Backend>,
     player: Entity<player::Player>,
     session: Entity<session::Session>,
+    soloist: Entity<soloist::Soloist>,
     library: Entity<library::Library>,
     image_cache: Entity<image_cache::BoundedImageCache>,
     brand_mark: Arc<gpui_kit::Image>,
@@ -56,6 +57,7 @@ impl AppServices {
         let handle = backend.handle();
         let player = cx.new(|_| player::Player::new(handle.clone(), preferences.volume));
         let session = cx.new(|_| session::Session::new(handle.clone()));
+        let soloist = cx.new(|_| soloist::Soloist::new(handle.clone()));
         let library = cx.new(|_| {
             library::Library::new(
                 handle,
@@ -69,6 +71,7 @@ impl AppServices {
             backend: Some(backend),
             player,
             session,
+            soloist,
             library,
             image_cache,
             brand_mark: Arc::new(gpui_kit::Image::from_bytes(
@@ -101,6 +104,7 @@ impl AppServices {
         let handle = backend.handle();
         let player = cx.new(|_| player::Player::new(handle.clone(), preferences.volume));
         let session = cx.new(|_| session::Session::new(handle.clone()));
+        let soloist = cx.new(|_| soloist::Soloist::new(handle.clone()));
         let sort = store
             .as_ref()
             .and_then(|store| store.playlist_sort().ok())
@@ -141,6 +145,7 @@ impl AppServices {
             backend: Some(backend),
             player,
             session,
+            soloist,
             library,
             image_cache,
             brand_mark,
@@ -189,6 +194,10 @@ impl AppServices {
     }
 
     /// The signed-in account, which outlives any window showing it.
+    pub(super) fn soloist(cx: &App) -> Entity<soloist::Soloist> {
+        cx.global::<Self>().soloist.clone()
+    }
+
     pub(super) fn session(cx: &App) -> Entity<session::Session> {
         cx.global::<Self>().session.clone()
     }
@@ -467,11 +476,12 @@ impl AppServices {
     }
 
     fn dispatch(events: Vec<BackendEvent>, cx: &mut App) {
-        let (player, session, library, root) = {
+        let (player, session, soloist, library, root) = {
             let services = cx.global::<Self>();
             (
                 services.player.clone(),
                 services.session.clone(),
+                services.soloist.clone(),
                 services.library.clone(),
                 services.root.clone(),
             )
@@ -485,6 +495,11 @@ impl AppServices {
             };
             let Some(event) =
                 session.update(cx, |session, cx| session.handle_backend_event(event, cx))
+            else {
+                continue;
+            };
+            let Some(event) =
+                soloist.update(cx, |soloist, cx| soloist.handle_backend_event(event, cx))
             else {
                 continue;
             };

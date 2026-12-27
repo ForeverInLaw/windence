@@ -17,7 +17,9 @@ use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender};
 use crate::{
     audio::NarrationClip,
     connect, dj,
-    engine::{Engine, EngineEvent, EngineEvents, LibrespotEngine},
+    engine::{
+        Engine, EngineEvent, EngineEvents, LibrespotEngine, SoloistEngine, SoloistInstallation,
+    },
     library_index::{self, LibraryIndex, RootlistScan},
     listening::{EndReason, Meter, PlayContext, Reporter},
     model::{Album, Artist, HomeFeed, HomeShelfPage, ListedTrack, Playlist, Track, UserProfile},
@@ -448,9 +450,33 @@ pub enum BackendCommand {
         position_ms: u32,
     },
     SetVolume(f32),
+    /// Downloads the newest Soloist and plays through it from then on. A
+    /// `key` is saved with it; without one this is an update.
+    SetUpSoloist {
+        key: Option<String>,
+    },
+    /// Deletes Soloist and goes back to the built-in player.
+    RemoveSoloist,
     Shutdown {
         acknowledged: StdSender<()>,
     },
+}
+
+/// Why playback cannot go on. Its text is for the listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    /// Spotify gives this account no keys for the built-in player.
+    KeyRefused,
+    Other(String),
+}
+
+impl std::fmt::Display for StopReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::KeyRefused => "Spotify won't let this account play music in Windence",
+            Self::Other(reason) => reason,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -583,8 +609,15 @@ pub enum BackendEvent {
     /// Resume tries again.
     PlaybackStopped {
         spotify_uri: String,
-        reason: String,
+        reason: StopReason,
     },
+    /// Soloist is set up and stops working at `expires`, or it is not there.
+    SoloistInstalled {
+        expires: Option<chrono::DateTime<chrono::Utc>>,
+    },
+    /// Whether Soloist is signed in to Spotify. `None` while it is not running.
+    SoloistSignedIn(Option<bool>),
+    SoloistSetupFailed(String),
     TrackFailed {
         spotify_uri: String,
         error: String,
@@ -853,6 +886,8 @@ struct Startup {
     configuration: Option<SpotifyConfiguration>,
     playback_snapshot: Option<PlaybackSnapshot>,
     playback_credentials_invalidated: bool,
+    /// Where Soloist is, or would be.
+    soloist: Option<SoloistInstallation>,
 }
 
 /// The error carries the shutdown acknowledgment when the app quit before
@@ -1049,6 +1084,9 @@ async fn start(
         configuration,
         playback_snapshot,
         playback_credentials_invalidated,
+        soloist: Store::data_dir()
+            .ok()
+            .map(|folder| SoloistInstallation::new(folder.join("soloist"))),
     })
 }
 
@@ -1066,6 +1104,7 @@ async fn run(
     let (unavailable, mut unavailable_rx) = tokio::sync::mpsc::unbounded_channel::<LoadFailure>();
     let (connected, mut connected_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut worker = Worker::new(startup, events, unavailable, connected);
+    worker.tell_soloist_installed();
     if let Err(acknowledged) = worker.boot(&mut commands, &mut shutdown).await {
         return acknowledged;
     }
@@ -1160,6 +1199,10 @@ async fn run(
                 worker.finish_authorization(authorization).await;
                 continue;
             }
+            changed = finished(&mut worker.soloist_setup) => {
+                worker.finish_soloist_setup(changed);
+                continue;
+            }
             logout = finished(&mut worker.session.logout) => {
                 worker.finish_logout(logout);
                 continue;
@@ -1194,6 +1237,8 @@ struct Worker {
     catalog_generation: Arc<AtomicU64>,
     queue: PlayQueue,
     connection: PlaybackConnection,
+    /// Sets up, updates or removes Soloist, one at a time.
+    soloist_setup: Option<tokio::task::JoinHandle<Result<()>>>,
     catalog: CatalogFetches,
     radio: Radio,
     autoplay: Autoplay,
@@ -1219,6 +1264,8 @@ impl Worker {
         unavailable: UnboundedSender<LoadFailure>,
         connected: UnboundedSender<()>,
     ) -> Self {
+        let mut connection = PlaybackConnection::default();
+        connection.soloist = startup.soloist;
         Self {
             events,
             unavailable,
@@ -1230,7 +1277,8 @@ impl Worker {
             account_generation: 0,
             catalog_generation: Arc::new(AtomicU64::new(0)),
             queue: PlayQueue::from_snapshot(startup.playback_snapshot),
-            connection: PlaybackConnection::default(),
+            connection,
+            soloist_setup: None,
             catalog: CatalogFetches::default(),
             radio: Radio::default(),
             autoplay: Autoplay::default(),
@@ -1327,6 +1375,16 @@ impl Worker {
             }
             BackendCommand::Logout { generation } => {
                 self.logout(generation);
+                Ok(())
+            }
+            BackendCommand::SetUpSoloist { key } => {
+                self.change_soloist(async move |soloist, running| {
+                    soloist.install(key, running).await
+                });
+                Ok(())
+            }
+            BackendCommand::RemoveSoloist => {
+                self.change_soloist(async |soloist, running| soloist.remove(running).await);
                 Ok(())
             }
             BackendCommand::ReloadLibrary { respond } => {
@@ -1505,6 +1563,7 @@ impl Worker {
             return Ok(());
         }
         self.abort_account_work();
+        let soloist = self.forget_soloist();
         self.stop_playback_session();
 
         self.playback_credentials_invalidated = true;
@@ -1524,6 +1583,10 @@ impl Worker {
         if let Err(error) = self.store.clear_smart_shuffle_seen().await {
             send_error(&self.events, error);
         }
+        if let Err(error) = soloist.await {
+            send_error(&self.events, error);
+        }
+        self.tell_soloist_installed();
         let _ = self.events.send(BackendEvent::LoggedOut);
         let _ = self.events.send(BackendEvent::SetupRequired);
         Ok(())
@@ -1609,10 +1672,80 @@ impl Worker {
         abort_task(&mut self.connection.connect);
         self.catalog_generation.store(generation, Ordering::Release);
         self.abort_account_work();
+        let soloist = self.forget_soloist();
         self.stop_playback_session();
         self.playback_credentials_invalidated = true;
         self.session
-            .begin_logout(self.store.clone(), self.spotify.clone());
+            .begin_logout(self.store.clone(), self.spotify.clone(), soloist);
+    }
+
+    fn tell_soloist_installed(&self) {
+        let soloist = self.connection.soloist.as_ref();
+        let _ = self.events.send(BackendEvent::SoloistInstalled {
+            expires: soloist.and_then(SoloistInstallation::expires),
+        });
+    }
+
+    /// Runs `change` on Soloist's files. It gets the running Soloist to end
+    /// before it touches them.
+    fn change_soloist<F>(
+        &mut self,
+        change: impl FnOnce(SoloistInstallation, Option<SoloistEngine>) -> F,
+    ) where
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        if self.soloist_setup.is_some() {
+            return;
+        }
+        let Some(soloist) = self.connection.soloist.clone() else {
+            let _ = self.events.send(BackendEvent::SoloistSetupFailed(
+                "Windence has no folder to keep Soloist in".to_owned(),
+            ));
+            return;
+        };
+        self.soloist_setup = Some(tokio::spawn(change(soloist, self.running_soloist())));
+    }
+
+    fn running_soloist(&self) -> Option<SoloistEngine> {
+        self.connection.engine.as_ref()?.soloist().cloned()
+    }
+
+    fn finish_soloist_setup(&mut self, changed: Finished<Result<()>>) {
+        self.soloist_setup = None;
+        let failure = match changed {
+            Some(Ok(result)) => result.err(),
+            Some(Err(error)) => Some(error.into()),
+            None => return,
+        };
+        // A failure before the running Soloist was ended leaves it playing.
+        if failure.is_none()
+            || self
+                .running_soloist()
+                .is_some_and(|soloist| soloist.has_quit())
+        {
+            self.connection.reopen_engine(&self.events);
+        }
+        self.tell_soloist_installed();
+        if let Some(error) = failure {
+            log::warn!("soloist: setup failed: {error:#}");
+            let _ = self
+                .events
+                .send(BackendEvent::SoloistSetupFailed(error.to_string()));
+        }
+    }
+
+    /// Soloist is signed in to the account that is leaving, so it goes too.
+    /// To be called while the engine is still there.
+    fn forget_soloist(&mut self) -> impl Future<Output = Result<()>> + Send + 'static {
+        abort_task(&mut self.soloist_setup);
+        let soloist = self.connection.soloist.clone();
+        let running = self.running_soloist();
+        async move {
+            match soloist {
+                Some(soloist) => soloist.remove(running).await,
+                None => Ok(()),
+            }
+        }
     }
 
     /// Refetches the playlist order over the playback session. Without one
@@ -2316,7 +2449,8 @@ impl Worker {
         if self.connection.engine_is_offline() {
             // Every track would fail now, so skipping would run through the
             // whole queue.
-            self.stop_on_failure(spotify_uri.to_owned(), None, OFFLINE.to_owned());
+            let reason = StopReason::Other(OFFLINE.to_owned());
+            self.stop_on_failure(spotify_uri.to_owned(), None, reason);
             return;
         }
         let _ = self.events.send(BackendEvent::TrackFailed {
@@ -2335,7 +2469,12 @@ impl Worker {
 
     /// Stops on the current track when nothing else in the queue would play
     /// either.
-    fn stop_on_failure(&mut self, spotify_uri: String, position_ms: Option<u32>, reason: String) {
+    fn stop_on_failure(
+        &mut self,
+        spotify_uri: String,
+        position_ms: Option<u32>,
+        reason: StopReason,
+    ) {
         if self.queue.ended || self.queue.current_uri() != Some(spotify_uri.as_str()) {
             return;
         }
@@ -2602,6 +2741,7 @@ impl Worker {
 
     fn finish_logout(&mut self, logout: Finished<Result<()>>) {
         self.session.logout = None;
+        self.tell_soloist_installed();
         match logout {
             Some(Ok(result)) => {
                 let _ = self.events.send(BackendEvent::LoggedOut);
@@ -3415,9 +3555,14 @@ impl SessionTasks {
         }));
     }
 
-    fn begin_logout(&mut self, store: BlockingStore, spotify: Spotify) {
+    fn begin_logout(
+        &mut self,
+        store: BlockingStore,
+        spotify: Spotify,
+        soloist: impl Future<Output = Result<()>> + Send + 'static,
+    ) {
         abort_task(&mut self.logout);
-        self.logout = Some(tokio::spawn(logout_account(store, spotify)));
+        self.logout = Some(tokio::spawn(logout_account(store, spotify, soloist)));
     }
 
     async fn finish_pending_logout(&mut self) {
@@ -3859,11 +4004,12 @@ impl Connected {
     async fn open(
         session: impl Future<Output = Result<PlaybackSession>>,
         running: Option<Engine>,
+        soloist: Option<SoloistInstallation>,
     ) -> Result<Self> {
         let session = session.await?;
         let engine = match running {
             Some(engine) => engine,
-            None => Engine::start(&session)?,
+            None => Engine::start(&session, soloist)?,
         };
         Ok(Self { session, engine })
     }
@@ -3875,6 +4021,8 @@ impl Connected {
 struct PlaybackConnection {
     session: Option<PlaybackSession>,
     engine: Option<Engine>,
+    /// Chosen as the engine once it is set up.
+    soloist: Option<SoloistInstallation>,
     observer: Option<tokio::task::JoinHandle<()>>,
     position_observer: Option<tokio::task::JoinHandle<()>>,
     listens: Option<ListenObserver>,
@@ -3948,6 +4096,9 @@ impl PlaybackConnection {
             abort_task(&mut self.observer);
             abort_task(&mut self.position_observer);
             self.observer = Some(observe_playback(&engine, events, unavailable.clone()));
+            if let Some(soloist) = engine.soloist() {
+                observe_sign_in(soloist, events.clone());
+            }
         }
         self.abort_listens();
         self.listens = engine.reported_by_us().map(|engine| {
@@ -4044,6 +4195,7 @@ impl PlaybackConnection {
         self.connect = Some(tokio::spawn(Connected::open(
             PlaybackSession::connect(request.load_saved_token, request.authorization),
             None,
+            self.soloist.clone(),
         )));
     }
 
@@ -4065,13 +4217,26 @@ impl PlaybackConnection {
                 let _ = events.send(BackendEvent::PlaybackReconnecting);
             }
             let running = self.engine.clone();
+            let soloist = self.soloist.clone();
             self.reconnect = Some(tokio::spawn(async {
-                let connected = Connected::open(PlaybackSession::reconnect(), running);
+                let connected = Connected::open(PlaybackSession::reconnect(), running, soloist);
                 tokio::time::timeout(Duration::from_secs(15), connected)
                     .await
                     .context("Spotify playback reconnection timed out")?
             }));
         }
+    }
+
+    /// Chooses the engine again. This goes the way of a lost connection, so
+    /// the music carries on where it was.
+    fn reopen_engine(&mut self, events: &UnboundedSender<BackendEvent>) {
+        if self.session.is_none() && self.connect.is_none() && self.reconnect.is_none() {
+            return;
+        }
+        self.abort_attempts();
+        self.disconnect();
+        self.reconnect_pending = true;
+        self.reconnect_if_dead(events);
     }
 
     /// Takes up a finished reconnection attempt, and says whether it brought
@@ -4661,7 +4826,11 @@ async fn authorize_account(
     Ok(AuthorizationSuccess { playback })
 }
 
-async fn logout_account(store: BlockingStore, spotify: Spotify) -> Result<()> {
+async fn logout_account(
+    store: BlockingStore,
+    spotify: Spotify,
+    soloist: impl Future<Output = Result<()>>,
+) -> Result<()> {
     let mut errors = Vec::new();
     for result in [
         store.set_oauth_credentials_invalidated(true).await,
@@ -4671,6 +4840,7 @@ async fn logout_account(store: BlockingStore, spotify: Spotify) -> Result<()> {
         store.clear_library_cache().await,
         store.clear_playback_state().await,
         store.clear_smart_shuffle_seen().await,
+        soloist.await,
     ] {
         if let Err(error) = result {
             errors.push(error.to_string());
@@ -4692,12 +4862,11 @@ enum LoadFailure {
     Fatal {
         uri: String,
         position_ms: Option<u32>,
-        reason: String,
+        reason: StopReason,
     },
 }
 
 const OFFLINE: &str = "No connection to Spotify. Try again when the internet is back";
-const KEY_REFUSED: &str = "Spotify won't let this account play music in Windence";
 
 /// Whether a load should be checked for a refused key. Once a track has
 /// played, the account is known to get keys and nothing more is asked, until
@@ -4745,7 +4914,7 @@ fn observe_playback(
                         let _ = failures.send(LoadFailure::Fatal {
                             uri,
                             position_ms: None,
-                            reason: KEY_REFUSED.to_owned(),
+                            reason: StopReason::KeyRefused,
                         });
                     }
                     continue;
@@ -4768,6 +4937,20 @@ fn observe_playback(
         }
         abort_task(&mut asking);
     })
+}
+
+/// Passes on whether Soloist is signed in, until it ends.
+fn observe_sign_in(soloist: &SoloistEngine, events: UnboundedSender<BackendEvent>) {
+    let mut signed_in = soloist.signed_in();
+    tokio::spawn(async move {
+        loop {
+            let now = *signed_in.borrow_and_update();
+            let _ = events.send(BackendEvent::SoloistSignedIn(now));
+            if signed_in.changed().await.is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// How long closing the app waits for the last listen to be reported.
@@ -4904,7 +5087,7 @@ fn map_engine_event(
             let _ = failures.send(LoadFailure::Fatal {
                 uri,
                 position_ms: Some(position_ms),
-                reason,
+                reason: StopReason::Other(reason),
             });
             Some(shown)
         }
@@ -5406,6 +5589,7 @@ mod tests {
             configuration: None,
             playback_snapshot: None,
             playback_credentials_invalidated: false,
+            soloist: None,
         };
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         let (unavailable, _) = tokio::sync::mpsc::unbounded_channel();
@@ -5419,11 +5603,19 @@ mod tests {
         };
 
         // An answer about a track the queue has already left changes nothing.
-        worker.stop_on_failure("spotify:track:other".into(), None, "no".into());
+        worker.stop_on_failure(
+            "spotify:track:other".into(),
+            None,
+            super::StopReason::KeyRefused,
+        );
         assert!(!worker.queue.needs_reload());
         assert!(received.try_recv().is_err());
 
-        worker.stop_on_failure("spotify:track:track-id".into(), Some(42_000), "no".into());
+        worker.stop_on_failure(
+            "spotify:track:track-id".into(),
+            Some(42_000),
+            super::StopReason::KeyRefused,
+        );
         assert!(worker.queue.needs_reload());
         assert!(!worker.queue.play_requested);
         assert_eq!(worker.queue.position_ms, 42_000);
@@ -5607,6 +5799,7 @@ mod tests {
             configuration: None,
             playback_snapshot: None,
             playback_credentials_invalidated: false,
+            soloist: None,
         };
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         let (unavailable, _) = tokio::sync::mpsc::unbounded_channel();

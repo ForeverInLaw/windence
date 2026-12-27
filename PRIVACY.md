@@ -1,6 +1,6 @@
 # Windence privacy policy
 
-Last updated: 31 October 2026.
+Last updated: 27 December 2026.
 
 Windence is an independent Spotify player for Windows. It is not affiliated
 with Spotify or Microsoft. The project is maintained at
@@ -19,6 +19,10 @@ which track you played, for how long and from which playlist or album, along wit
 an id for this device. Spotify may then add the play to your history. This setting
 is off by default.
 
+If you set up Soloist in Settings, Windence downloads this Spotify program from
+Spotify's servers and gives it the API key you enter. Soloist then plays the
+music and tells Spotify what you play.
+
 Spotify handles sign-in in your browser. Windence does not ask for or store your
 Spotify password. It uses authorization and playback tokens to access Spotify.
 The Spotify developer Client ID you enter is public configuration, not a client
@@ -30,7 +34,9 @@ Windence stores preferences, its library cache, queue, history, current track
 and playback position locally. On Windows the profile folder is
 `%APPDATA%\Cadence`. The historical folder name stays the same when the app is
 installed from Microsoft Store. Authentication tokens use Windows Credential
-Manager. Other local application data is not encrypted by Windence.
+Manager. Other local application data is not encrypted by Windence. Soloist
+keeps its API key, its Spotify sign-in and its cache in the `soloist` folder
+inside the profile folder.
 
 Local log files help diagnose errors and are rotated to limit their size. Logs
 can contain technical details and identifiers. The application does not
@@ -64,7 +70,7 @@ the Review access option. Ordinary Spotify sign-in uses Spotify directly.
 
 You can sign out in Windence and revoke its Spotify access in your Spotify
 account's application settings. Signing out removes stored authorization,
-library cache and saved playback state. It does not delete every preference,
+library cache, saved playback state and Soloist with its key. It does not delete every preference,
 history entry or log file. To remove remaining local application data, close
 Windence completely and delete the profile folder above. Spotify controls data
 held by Spotify; use its account tools for those records.

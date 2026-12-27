@@ -261,6 +261,10 @@ impl Deck {
         self.failed_starts = 0;
     }
 
+    pub(super) fn signed_in(&self) -> Option<bool> {
+        self.signed_in
+    }
+
     /// The current position, unless a seek is still on its way.
     pub(super) fn position(&self, now: Instant) -> Option<EngineEvent> {
         let track = self.track.as_ref()?;

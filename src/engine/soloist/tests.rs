@@ -601,3 +601,23 @@ async fn a_lost_connection_stops_playback_and_play_opens_a_new_one() {
         EngineEvent::Playing { .. }
     ));
 }
+
+#[tokio::test]
+async fn quitting_ends_the_engine_for_every_handle() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = SoloistEngine::run(Source::Port(listener.local_addr().unwrap().port()));
+    let mut signed_in = engine.signed_in();
+    let other = engine.clone();
+    other.load(ONE.into(), true, 0);
+    let _socket = answer_a_play(&listener).await;
+    signed_in
+        .wait_for(|known| *known == Some(true))
+        .await
+        .unwrap();
+
+    assert!(!other.has_quit());
+    tokio::time::timeout(Duration::from_secs(5), engine.quit())
+        .await
+        .expect("a prompt end");
+    assert!(other.has_quit());
+}
