@@ -278,8 +278,8 @@ pub(super) fn draggable_pin(row: Button, palette: CadencePalette, drag: PinDrag)
 }
 
 /// The transient banner for things that finished without a page to say so.
-/// A failure keeps its border in the danger color until dismissed; a
-/// confirmation keeps the neutral border and goes away on its own.
+/// A failure carries an alert icon and stays until dismissed; a confirmation
+/// goes away on its own.
 ///
 /// The arrival is a drop and fade: the banner starts `EDGE_DISTANCE` above
 /// its place, transparent, and comes down on `MEDIUM`. `generation` keys the
@@ -295,11 +295,6 @@ pub(super) fn action_notice_banner(
     on_dismiss: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let failure = severity == Some(NoticeSeverity::Failure);
-    let border = if failure {
-        palette.danger
-    } else {
-        palette.border
-    };
     deferred(
         div()
             .id("action-notice")
@@ -312,9 +307,8 @@ pub(super) fn action_notice_banner(
             .px(px(14.))
             .py(px(8.))
             .rounded(tokens::CONTAINER_RADIUS)
-            .border_color(rgb(border))
-            .when(failure, |banner| banner.border_l_4())
-            .when(!failure, |banner| banner.border_1())
+            .border_1()
+            .border_color(rgb(palette.border))
             .bg(rgb(palette.surface_raised))
             .shadow_lg()
             .flex()
@@ -324,7 +318,10 @@ pub(super) fn action_notice_banner(
             .text_color(rgb(palette.text_primary))
             .test_support()
             .aria_label(message.clone())
-            .child(div().flex_1().child(message))
+            .when(failure, |banner| {
+                banner.child(icon(CadenceIcon::CircleAlert, 18., palette.danger).flex_shrink_0())
+            })
+            .child(div().flex_1().min_w_0().child(message))
             .child(
                 icon_button(
                     palette,
@@ -333,6 +330,7 @@ pub(super) fn action_notice_banner(
                     "Dismiss",
                 )
                 .size(px(32.))
+                .flex_shrink_0()
                 .on_click(on_dismiss),
             )
             .with_animation(

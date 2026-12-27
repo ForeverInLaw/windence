@@ -84,6 +84,14 @@ impl Workspace {
                 cx.notify();
             },
         ));
+        subscriptions.push(
+            cx.subscribe(&player, |this, _, _: &player::MusicStarted, cx| {
+                if matches!(this.action_notice, Some(Notice::PlaybackStopped(_))) {
+                    this.action_notice = None;
+                    cx.notify();
+                }
+            }),
+        );
         let session = services::AppServices::session(cx);
         subscriptions.push(cx.subscribe_in(
             &session,
@@ -363,7 +371,7 @@ impl Workspace {
         Some(components::action_notice_banner(
             palette,
             notice.message().to_owned(),
-            notice.item().map(NoticeItem::severity),
+            notice.severity(),
             self.notice_generation,
             cx.listener(|this, _, _, cx| {
                 this.action_notice = None;

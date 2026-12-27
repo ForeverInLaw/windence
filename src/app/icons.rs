@@ -14,6 +14,7 @@ pub(super) enum CadenceIcon {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    CircleAlert,
     CircleCheck,
     Clock,
     Close,
@@ -51,12 +52,13 @@ pub(super) enum CadenceIcon {
 
 impl CadenceIcon {
     #[cfg(test)]
-    pub(super) const ALL: [Self; 38] = [
+    pub(super) const ALL: [Self; 39] = [
         Self::ArrowDown,
         Self::ArrowUp,
         Self::ChevronDown,
         Self::ChevronLeft,
         Self::ChevronRight,
+        Self::CircleAlert,
         Self::CircleCheck,
         Self::Clock,
         Self::Close,
@@ -99,6 +101,7 @@ impl CadenceIcon {
             Self::ChevronDown => "chevron-down",
             Self::ChevronLeft => "chevron-left",
             Self::ChevronRight => "chevron-right",
+            Self::CircleAlert => "circle-alert",
             Self::CircleCheck => "circle-check",
             Self::Clock => "clock",
             Self::Close => "close",

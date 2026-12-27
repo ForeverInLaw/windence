@@ -8163,6 +8163,7 @@ dependencies = [
  "souvlaki",
  "symphonia",
  "tokio",
+ "tokio-tungstenite",
  "unicode-normalization",
  "url",
  "vergen",

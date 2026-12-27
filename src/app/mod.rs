@@ -450,6 +450,8 @@ enum Notice {
     /// event resolves it: RadioStarted, RadioFailed or RadioCancelled.
     /// Nothing here may time the notice out.
     RadioPending,
+    /// Why playback stopped. Music that plays again resolves it.
+    PlaybackStopped(String),
     /// Tied to no later event, so the banner itself has to let it go.
     Timed(NoticeItem),
 }
@@ -470,17 +472,12 @@ struct ArmedNotice {
     generation: usize,
 }
 
-impl NoticeItem {
-    fn severity(&self) -> NoticeSeverity {
-        self.severity
-    }
-}
-
 impl Notice {
-    fn item(&self) -> Option<&NoticeItem> {
+    fn severity(&self) -> Option<NoticeSeverity> {
         match self {
             Notice::RadioPending => None,
-            Notice::Timed(item) => Some(item),
+            Notice::PlaybackStopped(_) => Some(NoticeSeverity::Failure),
+            Notice::Timed(item) => Some(item.severity),
         }
     }
 
@@ -488,6 +485,7 @@ impl Notice {
     fn message(&self) -> &str {
         match self {
             Notice::RadioPending => STARTING_RADIO_MESSAGE,
+            Notice::PlaybackStopped(reason) => reason,
             Notice::Timed(item) => &item.message,
         }
     }
@@ -495,13 +493,7 @@ impl Notice {
     /// Confirmations dismiss themselves after a short while; failures and
     /// the radio pending state stay until resolved or replaced.
     fn auto_dismisses(&self) -> bool {
-        matches!(
-            self.item(),
-            Some(NoticeItem {
-                severity: NoticeSeverity::Confirmation,
-                ..
-            })
-        )
+        self.severity() == Some(NoticeSeverity::Confirmation)
     }
 }
 

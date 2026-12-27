@@ -1,6 +1,3 @@
-//! What makes the sound. It is told what to play and reports how that is going.
-//! The queue and the library are not its concern.
-
 use std::{
     sync::{
         Arc,

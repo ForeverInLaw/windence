@@ -1,7 +1,7 @@
 use super::test_support::{initialize, settle, workspace};
 use crate::app::{
     BackendEvent, NOTICE_CONFIRMATION_LIFETIME, Notice, NoticeSeverity, Workspace, assets,
-    next_request_id,
+    next_request_id, player::MusicStarted, services::AppServices,
 };
 use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt as _;
@@ -316,17 +316,59 @@ fn a_confirmation_over_the_radio_pending_banner_is_timed_and_not_resurrected() {
 }
 
 /// Playback has stopped for a reason the listener cannot see anywhere else,
-/// so a refused key puts up a notice that stays.
+/// so the notice stays, until music plays again and it is no longer true.
 #[test]
-fn a_refused_key_puts_up_a_notice_that_stays() {
+fn stopped_playback_keeps_its_notice_until_music_plays() {
+    let stopped = |fixture: &mut Fixture| {
+        fixture.workspace(|workspace, _, cx| {
+            let event = BackendEvent::PlaybackStopped {
+                spotify_uri: "spotify:track:one".to_owned(),
+                reason: "Soloist stopped".to_owned(),
+            };
+            workspace.handle_backend_events(vec![event], cx);
+        });
+    };
+    let music_starts = |fixture: &mut Fixture| {
+        fixture.cx.update(|cx| {
+            AppServices::player(cx).update(cx, |_, cx| cx.emit(MusicStarted));
+        });
+    };
+    let mut fixture = Fixture::new();
+    stopped(&mut fixture);
+    fixture.cx.advance_clock(NOTICE_CONFIRMATION_LIFETIME);
+    assert_eq!(fixture.banner_label().as_deref(), Some("Soloist stopped"));
+    music_starts(&mut fixture);
+    assert_eq!(fixture.banner_label(), None);
+
+    // Any other failure is not about the music.
+    fixture.workspace(|workspace, _, cx| {
+        workspace.show_notice("Not saved".to_owned(), NoticeSeverity::Failure, cx)
+    });
+    music_starts(&mut fixture);
+    assert_eq!(fixture.banner_label().as_deref(), Some("Not saved"));
+}
+
+/// The longest message wraps instead of pushing the dismiss button out.
+#[test]
+fn a_long_notice_keeps_its_dismiss_button_inside() {
     let mut fixture = Fixture::new();
     fixture.workspace(|workspace, _, cx| {
-        let spotify_uri = "spotify:track:one".to_owned();
-        workspace.handle_backend_events(vec![BackendEvent::KeyRefused { spotify_uri }], cx);
+        workspace.show_notice(
+            "Soloist could not start several tracks in a row. Check your internet connection"
+                .repeat(3),
+            NoticeSeverity::Failure,
+            cx,
+        )
     });
-    fixture.cx.advance_clock(NOTICE_CONFIRMATION_LIFETIME);
-    assert_eq!(
-        fixture.banner_label().as_deref(),
-        Some("Spotify won't let this account play music in Windence")
-    );
+    fixture
+        .cx
+        .update_window(fixture.window.into(), |_, window, _| {
+            let banner = window.find("action-notice").bounds();
+            let dismiss = window.find("dismiss-action-notice").bounds();
+            assert!(
+                dismiss.right() <= banner.right(),
+                "{dismiss:?} in {banner:?}"
+            );
+        })
+        .expect("fixture window");
 }

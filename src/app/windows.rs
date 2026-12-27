@@ -425,7 +425,7 @@ impl Render for OnboardingWindow {
             components::action_notice_banner(
                 palette,
                 notice.message().to_owned(),
-                notice.item().map(NoticeItem::severity),
+                notice.severity(),
                 self.notice_generation,
                 cx.listener(|this, _, _, cx| {
                     this.action_notice = None;

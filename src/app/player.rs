@@ -8,6 +8,11 @@ pub(super) struct PlaybackUnavailable;
 
 impl EventEmitter<PlaybackUnavailable> for Player {}
 
+/// The current track can be heard.
+pub(super) struct MusicStarted;
+
+impl EventEmitter<MusicStarted> for Player {}
+
 /// Playback state that belongs to the process rather than to a window.
 pub(super) struct Player {
     backend: BackendHandle,
@@ -631,6 +636,19 @@ impl Player {
                     self.play_state_pending = false;
                     self.loading = false;
                     self.record_first_play(cx);
+                    cx.emit(MusicStarted);
+                }
+            }
+            BackendEvent::Resumed { spotify_uri } => {
+                // A click still on its way counts for more.
+                if self.restore.is_none()
+                    && !self.play_state_pending
+                    && self.live_track_matches(&spotify_uri)
+                {
+                    self.clock.set_playing(true, cx.background_executor().now());
+                    self.playing = true;
+                    self.loading = false;
+                    cx.emit(MusicStarted);
                 }
             }
             BackendEvent::Loading { spotify_uri } => {
@@ -750,7 +768,10 @@ impl Player {
                     .set_playing(false, cx.background_executor().now());
                 self.error = Some(error);
             }
-            BackendEvent::KeyRefused { spotify_uri } => {
+            BackendEvent::PlaybackStopped {
+                spotify_uri,
+                reason,
+            } => {
                 if !self.live_track_matches(&spotify_uri) {
                     return None;
                 }
@@ -760,7 +781,10 @@ impl Player {
                 self.play_state_pending = false;
                 self.loading = false;
                 cx.notify();
-                return Some(BackendEvent::KeyRefused { spotify_uri });
+                return Some(BackendEvent::PlaybackStopped {
+                    spotify_uri,
+                    reason,
+                });
             }
             BackendEvent::TrackFailed { spotify_uri, error } => {
                 if self.live_track_matches(&spotify_uri) {
