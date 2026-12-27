@@ -700,7 +700,7 @@ pub(super) fn privacy_policy_button(palette: CadencePalette) -> Button {
         .hover(|style| style.bg(rgb(palette.control_hover)))
         .child("Privacy policy")
         .on_click(|_, _, cx| {
-            cx.open_url("https://github.com/ForeverInLaw/windence/blob/bf02ecc9bb810814b4aa469e6583c4e5342d1f89/PRIVACY.md");
+            cx.open_url("https://github.com/ForeverInLaw/windence/blob/23a81e4884bea926b2ac9b9162387f9d9858d511/PRIVACY.md");
         })
 }
 
