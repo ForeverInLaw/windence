@@ -92,6 +92,15 @@ impl Workspace {
                 }
             }),
         );
+        let soloist = services::AppServices::soloist(cx);
+        subscriptions.push(cx.subscribe(
+            &soloist,
+            |this, soloist, _: &soloist::SoloistChecked, cx| {
+                if let Some(warning) = soloist.read(cx).expiry_warning() {
+                    this.show_notice(warning, NoticeSeverity::Failure, cx);
+                }
+            },
+        ));
         let session = services::AppServices::session(cx);
         subscriptions.push(cx.subscribe_in(
             &session,
@@ -130,15 +139,6 @@ impl Workspace {
             cx.subscribe_in(&album, window, Workspace::handle_page_event),
         ]);
         let settings = cx.new(|cx| settings::Settings::new(window, cx));
-        let action_notice = services::AppServices::soloist(cx)
-            .read(cx)
-            .expiry_warning()
-            .map(|message| {
-                Notice::Timed(NoticeItem {
-                    message,
-                    severity: NoticeSeverity::Failure,
-                })
-            });
         subscriptions.push(cx.subscribe_in(
             &settings,
             window,
@@ -248,7 +248,7 @@ impl Workspace {
         Self {
             router: Router::new(),
             last_error: None,
-            action_notice,
+            action_notice: None,
             notice_timer_armed_for: None,
             notice_generation: 0,
             radio_request_id: 0,

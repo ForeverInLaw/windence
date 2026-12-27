@@ -5,7 +5,7 @@
 //! that file exists. Its modification time is the date of the build.
 
 use std::{
-    io::{Cursor, Read as _},
+    io::Cursor,
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime},
@@ -122,7 +122,8 @@ async fn download() -> Result<Vec<u8>> {
 
 fn unpack(archive: &[u8], target: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(archive))?;
-    let entry = archive.by_name(PROGRAM_FILE)?;
+    let mut entry = archive.by_name(PROGRAM_FILE)?;
+    ensure!(entry.size() <= MAX_BYTES as u64, "the program is too large");
     let built = entry
         .last_modified()
         .and_then(|date| {
@@ -132,7 +133,7 @@ fn unpack(archive: &[u8], target: &Path) -> Result<()> {
         .context("the program has no date")?
         .and_utc();
     let mut file = std::fs::File::create(target)?;
-    std::io::copy(&mut entry.take(MAX_BYTES as u64), &mut file)?;
+    std::io::copy(&mut entry, &mut file)?;
     file.set_modified(SystemTime::from(built))?;
     Ok(())
 }

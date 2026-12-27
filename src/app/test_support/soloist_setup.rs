@@ -72,18 +72,11 @@ fn a_failed_update_says_why_and_can_be_tried_again() {
 
 #[test]
 fn only_a_build_near_its_end_is_warned_about() {
-    let mut fixture = Fixture::new(true);
-    let mut warning = |days| {
-        fixture.soloist_event(installed(days));
-        fixture.update(|_, cx| {
-            services::AppServices::soloist(cx)
-                .read(cx)
-                .expiry_warning()
-                .is_some()
-        })
-    };
-    assert!(!warning(30));
-    assert!(warning(5));
+    let mut fixture = Fixture::new(false);
+    fixture.soloist_event(installed(30));
+    assert!(!fixture.shows("action-notice"));
+    fixture.soloist_event(installed(5));
+    assert!(fixture.shows("action-notice"));
 }
 
 #[test]

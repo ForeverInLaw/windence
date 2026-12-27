@@ -21,6 +21,11 @@ pub(super) struct Soloist {
     error: Option<String>,
 }
 
+/// The backend has said whether Soloist is there and until when it works.
+pub(super) struct SoloistChecked;
+
+impl EventEmitter<SoloistChecked> for Soloist {}
+
 impl Soloist {
     pub(super) fn new(backend: BackendHandle) -> Self {
         Self {
@@ -46,6 +51,7 @@ impl Soloist {
                 }
                 self.working = None;
                 self.error = None;
+                cx.emit(SoloistChecked);
             }
             BackendEvent::SoloistSignedIn(signed_in) => self.signed_in = signed_in,
             BackendEvent::SoloistSetupFailed(error) => {
@@ -183,6 +189,7 @@ impl SoloistCard {
                             .child(
                                 Input::new(&self.key_input)
                                     .id("soloist-key")
+                                    .aria_label("Soloist API key")
                                     .appearance(false)
                                     .bordered(false)
                                     .focus_bordered(false)
@@ -213,7 +220,7 @@ impl SoloistCard {
             )
         } else {
             (
-                "Soloist plays your music",
+                "Soloist is set up",
                 format!("This version works until {}.", day(expires)),
             )
         };
@@ -277,9 +284,16 @@ impl Render for SoloistCard {
                         .test_support()
                         .aria_label(error.clone())
                         .mt(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
                         .text_size(px(13.))
-                        .text_color(rgb(palette.danger))
-                        .child(error),
+                        .text_color(rgb(palette.text_primary))
+                        .child(
+                            components::icon(CadenceIcon::CircleAlert, 16., palette.danger)
+                                .flex_shrink_0(),
+                        )
+                        .child(div().min_w_0().child(error)),
                 )
             })
     }
