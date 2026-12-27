@@ -19,7 +19,7 @@ which track you played, for how long and from which playlist or album, along wit
 an id for this device. Spotify may then add the play to your history. This setting
 is off by default.
 
-If you set up Soloist in Settings, Windence downloads this Spotify program from
+If you set up Soloist, Windence downloads this Spotify program from
 Spotify's servers and gives it the API key you enter. Soloist then plays the
 music and tells Spotify what you play.
 

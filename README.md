@@ -48,9 +48,10 @@ gh attestation verify Windence-<version>-windows-x64-setup.exe --repo ForeverInL
 You need:
 
 - Windows 10 version 2004 (build 19041) or newer, or Windows 11, on an x64 PC.
-- A Spotify Premium account. Spotify does not let some accounts play music in
-  apps built on librespot, such as Windence. We cannot fix that in Windence.
-- A Spotify developer Client ID. Windence guides you through setup on first launch.
+- A Spotify Premium account.
+- A Spotify developer Client ID, and an API key for Soloist, Spotify's own
+  player. Windence guides you through setup on first launch. It can also play
+  without Soloist, but Spotify does not allow that for some accounts.
 
 ### Switch between the Store version and the installer
 
@@ -89,8 +90,8 @@ data and Spotify access.
 - Saved playback position and library state across restarts.
 
 GPUI renders the interface, rspotify connects to the Spotify Web API, and SQLite
-keeps local state. Audio streams through librespot and CPAL into Windows WASAPI,
-following the default output device when it changes.
+keeps local state. Soloist plays the music. The built-in player streams through
+librespot and CPAL into Windows WASAPI instead, following the default output device when it changes.
 
 ## Build from source
 

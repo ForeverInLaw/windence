@@ -38,6 +38,9 @@ impl Settings {
         let preferences = services::AppServices::preferences(cx);
         let autoplay = preferences.autoplay;
         let report_plays = preferences.report_plays;
+        let soloist = services::AppServices::soloist(cx).read(cx);
+        let player = soloist.player(cx);
+        let show_soloist = player == PlayerChoice::Soloist || soloist.installed();
 
         div()
             .id("settings-page")
@@ -58,15 +61,7 @@ impl Settings {
                                 "Choose how Windence looks.",
                             ))
                             .child(
-                                div()
-                                    .mt(px(16.))
-                                    .p(px(4.))
-                                    .rounded(tokens::CONTAINER_RADIUS)
-                                    .border_1()
-                                    .border_color(rgb(palette.border))
-                                    .bg(rgb(palette.canvas))
-                                    .flex()
-                                    .gap(px(4.))
+                                Self::options(palette)
                                     .child(self.appearance_option(
                                         "settings-appearance-system",
                                         CadenceIcon::SunMoon,
@@ -89,6 +84,36 @@ impl Settings {
                                         cx,
                                     )),
                             ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(48.))
+                            .child(Self::settings_section_header(palette,
+                                "Player",
+                                "Soloist is made by Spotify. The built-in player needs no setup and gives the DJ a voice, but Spotify blocks it for some accounts.",
+                            ))
+                            .child(
+                                Self::options(palette)
+                                    .child(Self::player_option(
+                                        "settings-player-soloist",
+                                        CadenceIcon::Headphones,
+                                        "Soloist",
+                                        PlayerChoice::Soloist,
+                                        player,
+                                        cx,
+                                    ))
+                                    .child(Self::player_option(
+                                        "settings-player-built-in",
+                                        CadenceIcon::Music,
+                                        "Built-in",
+                                        PlayerChoice::BuiltIn,
+                                        player,
+                                        cx,
+                                    )),
+                            )
+                            .when(show_soloist, |section| {
+                                section.child(div().mt(px(12.)).child(self.soloist.clone()))
+                            }),
                     )
                     .child(
                         div()
@@ -126,15 +151,6 @@ impl Settings {
                                         cx,
                                     ))),
                             ),
-                    )
-                    .child(
-                        div()
-                            .mt(px(48.))
-                            .child(Self::settings_section_header(palette,
-                                "Soloist",
-                                "Play through Spotify's own player. Use it if Spotify won't let your account play music in Windence.",
-                            ))
-                            .child(div().mt(px(16.)).child(self.soloist.clone())),
                     )
                     .child(
                         div()
@@ -299,6 +315,38 @@ impl Settings {
             )
     }
 
+    /// The frame around options of which one is always selected.
+    fn options(palette: CadencePalette) -> Div {
+        div()
+            .mt(px(16.))
+            .p(px(4.))
+            .rounded(tokens::CONTAINER_RADIUS)
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.canvas))
+            .flex()
+            .gap(px(4.))
+    }
+
+    fn player_option(
+        id: &'static str,
+        icon: CadenceIcon,
+        label: &'static str,
+        choice: PlayerChoice,
+        current: PlayerChoice,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::base::Button {
+        let palette = appearance::Appearance::palette(cx);
+        Self::option(palette, id, icon, label, choice == current).on_click(cx.listener(
+            move |_, _, _, cx| {
+                services::AppServices::soloist(cx).update(cx, |soloist, cx| {
+                    soloist.choose(choice, cx);
+                });
+                cx.notify();
+            },
+        ))
+    }
+
     fn appearance_option(
         &self,
         id: &'static str,
@@ -309,6 +357,20 @@ impl Settings {
     ) -> gpui_kit::base::Button {
         let palette = appearance::Appearance::palette(cx);
         let selected = appearance::Appearance::preference(cx) == preference;
+        Self::option(palette, id, icon, label, selected).on_click(cx.listener(
+            move |_, _, _, cx| {
+                cx.emit(SettingsEvent::SetTheme(preference));
+            },
+        ))
+    }
+
+    fn option(
+        palette: CadencePalette,
+        id: &'static str,
+        icon: CadenceIcon,
+        label: &'static str,
+        selected: bool,
+    ) -> gpui_kit::base::Button {
         let color = if selected {
             palette.text_primary
         } else {
@@ -328,9 +390,6 @@ impl Settings {
             })
             .child(components::icon(icon, 15., color))
             .child(label)
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(SettingsEvent::SetTheme(preference));
-            }))
     }
 }
 

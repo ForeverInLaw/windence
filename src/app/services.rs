@@ -1,5 +1,7 @@
 use super::*;
 
+use anyhow::Context as _;
+
 /// The library's fallback refresh cadence. Window activation is the primary
 /// trigger; this timer covers long stays in the app without a switch away.
 const LIBRARY_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -332,6 +334,19 @@ impl AppServices {
             services.preferences.report_plays = report_plays;
         }
         saved
+    }
+
+    /// Saves first, like `set_report_plays`: the backend reads the choice from
+    /// disk at the next launch.
+    pub(super) fn set_player(player: PlayerChoice, cx: &mut App) -> anyhow::Result<()> {
+        let services = cx.global_mut::<Self>();
+        services
+            .store
+            .as_mut()
+            .context("settings storage is unavailable")?
+            .set_player(player)?;
+        services.preferences.player = Some(player);
+        Ok(())
     }
 
     /// Revalidates the library on a timer, backstopping the activation

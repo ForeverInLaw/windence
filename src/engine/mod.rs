@@ -135,12 +135,12 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// Plays through Soloist when it is set up, and through librespot if not.
+    /// Plays through `soloist` if it is given, and through librespot if not.
     pub(crate) fn start(
         session: &PlaybackSession,
         soloist: Option<SoloistInstallation>,
     ) -> Result<Self> {
-        if let Some(soloist) = soloist.filter(|soloist| soloist.expires().is_some()) {
+        if let Some(soloist) = soloist {
             log::info!("playback: playing through Soloist");
             return Ok(Self::Soloist(SoloistEngine::start(soloist)));
         }

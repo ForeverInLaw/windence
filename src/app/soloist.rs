@@ -9,6 +9,8 @@ use super::icons::CadenceIcon;
 /// How long before a build stops working the listener is told.
 const EXPIRY_WARNING: TimeDelta = TimeDelta::days(14);
 
+const BUSY: &str = "Windence is busy. Try again in a moment";
+
 /// Soloist as the backend last described it. Owned by the services global, so
 /// closing the window does not lose track of a download.
 pub(super) struct Soloist {
@@ -73,9 +75,42 @@ impl Soloist {
         })
     }
 
+    pub(super) fn installed(&self) -> bool {
+        self.expires.is_some()
+    }
+
+    pub(super) fn signed_in(&self) -> bool {
+        self.signed_in == Some(true)
+    }
+
+    /// What plays the music now, or will once it is set up.
+    pub(super) fn player(&self, cx: &App) -> PlayerChoice {
+        let choice = services::AppServices::preferences(cx).player;
+        choice.unwrap_or(if self.installed() {
+            PlayerChoice::Soloist
+        } else {
+            PlayerChoice::BuiltIn
+        })
+    }
+
+    /// Says whether the choice was saved and passed on.
+    pub(super) fn choose(&mut self, player: PlayerChoice, cx: &mut Context<Self>) -> bool {
+        self.error = match services::AppServices::set_player(player, cx) {
+            Ok(()) if self.backend.send(BackendCommand::UsePlayer(player)) => None,
+            Ok(()) => Some(BUSY.to_owned()),
+            Err(error) => Some(format!("Could not save the choice of player: {error}")),
+        };
+        cx.notify();
+        self.error.is_none()
+    }
+
     fn set_up(&mut self, key: &str, cx: &mut Context<Self>) {
         let key = key.trim();
         if valid_soloist_key(key) {
+            let chosen = services::AppServices::preferences(cx).player;
+            if chosen != Some(PlayerChoice::Soloist) && !self.choose(PlayerChoice::Soloist, cx) {
+                return;
+            }
             let key = Some(key.to_owned());
             self.request(
                 BackendCommand::SetUpSoloist { key },
@@ -102,7 +137,7 @@ impl Soloist {
             self.working = Some(working);
             self.error = None;
         } else {
-            self.error = Some("Windence is busy. Try again in a moment".to_owned());
+            self.error = Some(BUSY.to_owned());
         }
         cx.notify();
     }

@@ -33,7 +33,7 @@ use crate::{
     spotify::{
         ClientIdSource, Spotify, SpotifyConfiguration, resolve_configuration, valid_client_id,
     },
-    storage::{LibraryFingerprint, PlaybackSnapshot, Store},
+    storage::{LibraryFingerprint, PlaybackSnapshot, PlayerChoice, Store},
 };
 
 mod playlist_fetch;
@@ -457,6 +457,8 @@ pub enum BackendCommand {
     },
     /// Deletes Soloist and goes back to the built-in player.
     RemoveSoloist,
+    /// Plays through this from now on. The listener's choice is saved already.
+    UsePlayer(PlayerChoice),
     Shutdown {
         acknowledged: StdSender<()>,
     },
@@ -888,6 +890,7 @@ struct Startup {
     playback_credentials_invalidated: bool,
     /// Where Soloist is, or would be.
     soloist: Option<SoloistInstallation>,
+    player: Option<PlayerChoice>,
 }
 
 /// The error carries the shutdown acknowledgment when the app quit before
@@ -1078,7 +1081,13 @@ async fn start(
         client_id: configured.client_id.clone(),
         source: configured.source,
     });
+    let player = store
+        .call(|store| store.preferences())
+        .await
+        .ok()
+        .and_then(|preferences| preferences.player);
     Ok(Startup {
+        player,
         store,
         spotify,
         configuration,
@@ -1126,6 +1135,7 @@ async fn run(
             }
             _ = playback_health.tick() => {
                 worker.connection.reconnect_if_dead(&worker.events);
+                worker.update_soloist_if_due();
                 continue;
             }
             reconnected = finished(&mut worker.connection.reconnect) => {
@@ -1149,11 +1159,13 @@ async fn run(
                     {
                         send_error(&worker.events, error);
                     }
+                    worker.connection.reopen_if_changed(&worker.events);
                 }
                 continue;
             }
             connected = finished(&mut worker.connection.connect) => {
                 worker.finish_connect(connected).await;
+                worker.connection.reopen_if_changed(&worker.events);
                 continue;
             }
             extended = finished(&mut worker.autoplay.task) => {
@@ -1239,6 +1251,10 @@ struct Worker {
     connection: PlaybackConnection,
     /// Sets up, updates or removes Soloist, one at a time.
     soloist_setup: Option<tokio::task::JoinHandle<Result<()>>>,
+    /// The change is an update that nobody asked for. It gives way to one that
+    /// was asked for, and its failure is only logged.
+    soloist_update_unasked: bool,
+    soloist_update_tried_at: Option<Instant>,
     catalog: CatalogFetches,
     radio: Radio,
     autoplay: Autoplay,
@@ -1266,6 +1282,7 @@ impl Worker {
     ) -> Self {
         let mut connection = PlaybackConnection::default();
         connection.soloist = startup.soloist;
+        connection.player = startup.player;
         Self {
             events,
             unavailable,
@@ -1279,6 +1296,8 @@ impl Worker {
             queue: PlayQueue::from_snapshot(startup.playback_snapshot),
             connection,
             soloist_setup: None,
+            soloist_update_unasked: false,
+            soloist_update_tried_at: None,
             catalog: CatalogFetches::default(),
             radio: Radio::default(),
             autoplay: Autoplay::default(),
@@ -1381,6 +1400,11 @@ impl Worker {
                 self.change_soloist(async move |soloist, running| {
                     soloist.install(key, running).await
                 });
+                Ok(())
+            }
+            BackendCommand::UsePlayer(player) => {
+                self.connection.player = Some(player);
+                self.connection.reopen_if_changed(&self.events);
                 Ok(())
             }
             BackendCommand::RemoveSoloist => {
@@ -1695,8 +1719,12 @@ impl Worker {
         F: Future<Output = Result<()>> + Send + 'static,
     {
         if self.soloist_setup.is_some() {
-            return;
+            if !self.soloist_update_unasked {
+                return;
+            }
+            abort_task(&mut self.soloist_setup);
         }
+        self.soloist_update_unasked = false;
         let Some(soloist) = self.connection.soloist.clone() else {
             let _ = self.events.send(BackendEvent::SoloistSetupFailed(
                 "Windence has no folder to keep Soloist in".to_owned(),
@@ -1704,6 +1732,30 @@ impl Worker {
             return;
         };
         self.soloist_setup = Some(tokio::spawn(change(soloist, self.running_soloist())));
+    }
+
+    /// Replaces a build that is getting old while no music plays, because the
+    /// change interrupts it.
+    fn update_soloist_if_due(&mut self) {
+        let playing = self.queue.play_requested && !self.queue.ended;
+        let tried_lately = self
+            .soloist_update_tried_at
+            .is_some_and(|tried| tried.elapsed() < SOLOIST_UPDATE_RETRY);
+        if playing || tried_lately || self.soloist_setup.is_some() || self.session.logout.is_some()
+        {
+            return;
+        }
+        let due = self
+            .connection
+            .chosen_soloist()
+            .and_then(|soloist| soloist.expires())
+            .is_some_and(|expires| expires - chrono::Utc::now() < SOLOIST_UPDATE_BEFORE);
+        if due {
+            log::info!("soloist: looking for a newer build");
+            self.soloist_update_tried_at = Some(Instant::now());
+            self.change_soloist(async |soloist, running| soloist.install(None, running).await);
+            self.soloist_update_unasked = true;
+        }
     }
 
     fn running_soloist(&self) -> Option<SoloistEngine> {
@@ -1718,16 +1770,15 @@ impl Worker {
             None => return,
         };
         // A failure before the running Soloist was ended leaves it playing.
-        if failure.is_none()
-            || self
-                .running_soloist()
-                .is_some_and(|soloist| soloist.has_quit())
-        {
-            self.connection.reopen_engine(&self.events);
+        self.connection.reopen_if_changed(&self.events);
+        if let Some(error) = &failure {
+            log::warn!("soloist: setup failed: {error:#}");
+            if self.soloist_update_unasked {
+                return;
+            }
         }
         self.tell_soloist_installed();
         if let Some(error) = failure {
-            log::warn!("soloist: setup failed: {error:#}");
             let _ = self
                 .events
                 .send(BackendEvent::SoloistSetupFailed(error.to_string()));
@@ -4021,8 +4072,9 @@ impl Connected {
 struct PlaybackConnection {
     session: Option<PlaybackSession>,
     engine: Option<Engine>,
-    /// Chosen as the engine once it is set up.
+    /// The engine to use once it is set up, unless `player` says otherwise.
     soloist: Option<SoloistInstallation>,
+    player: Option<PlayerChoice>,
     observer: Option<tokio::task::JoinHandle<()>>,
     position_observer: Option<tokio::task::JoinHandle<()>>,
     listens: Option<ListenObserver>,
@@ -4195,7 +4247,7 @@ impl PlaybackConnection {
         self.connect = Some(tokio::spawn(Connected::open(
             PlaybackSession::connect(request.load_saved_token, request.authorization),
             None,
-            self.soloist.clone(),
+            self.chosen_soloist(),
         )));
     }
 
@@ -4217,7 +4269,7 @@ impl PlaybackConnection {
                 let _ = events.send(BackendEvent::PlaybackReconnecting);
             }
             let running = self.engine.clone();
-            let soloist = self.soloist.clone();
+            let soloist = self.chosen_soloist();
             self.reconnect = Some(tokio::spawn(async {
                 let connected = Connected::open(PlaybackSession::reconnect(), running, soloist);
                 tokio::time::timeout(Duration::from_secs(15), connected)
@@ -4227,10 +4279,25 @@ impl PlaybackConnection {
         }
     }
 
-    /// Chooses the engine again. This goes the way of a lost connection, so
-    /// the music carries on where it was.
-    fn reopen_engine(&mut self, events: &UnboundedSender<BackendEvent>) {
-        if self.session.is_none() && self.connect.is_none() && self.reconnect.is_none() {
+    /// Soloist, if it is there and the listener wants it.
+    fn chosen_soloist(&self) -> Option<SoloistInstallation> {
+        self.soloist.clone().filter(|soloist| {
+            self.player != Some(PlayerChoice::BuiltIn) && soloist.expires().is_some()
+        })
+    }
+
+    /// Changes the engine if another one is wanted by now or Soloist has been
+    /// ended. This goes the way of a lost connection, so the music carries on
+    /// where it was. A connection still being opened is left to finish: it may
+    /// hold a sign-in that is not saved yet, and it is checked once it is up.
+    fn reopen_if_changed(&mut self, events: &UnboundedSender<BackendEvent>) {
+        let Some(engine) = &self.engine else { return };
+        let wanted = self.chosen_soloist().is_some();
+        let fits = match engine.soloist() {
+            Some(running) => wanted && !running.has_quit(),
+            None => !wanted,
+        };
+        if fits {
             return;
         }
         self.abort_attempts();
@@ -4953,6 +5020,10 @@ fn observe_sign_in(soloist: &SoloistEngine, events: UnboundedSender<BackendEvent
     });
 }
 
+/// How long before Soloist stops working Windence looks for a newer build.
+const SOLOIST_UPDATE_BEFORE: chrono::TimeDelta = chrono::TimeDelta::days(30);
+const SOLOIST_UPDATE_RETRY: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// How long closing the app waits for the last listen to be reported.
 const LISTEN_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -5576,6 +5647,25 @@ mod tests {
         assert_eq!(check.observe(&loading), Some(uri));
     }
 
+    #[test]
+    fn soloist_plays_once_it_is_there_unless_the_listener_chose_otherwise() {
+        let name = format!("windence-player-{:032x}", rand::random::<u128>());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut connection = super::PlaybackConnection::default();
+        connection.soloist = Some(super::SoloistInstallation::new(folder.clone()));
+        connection.player = Some(super::PlayerChoice::Soloist);
+        assert!(connection.chosen_soloist().is_none());
+
+        std::fs::write(folder.join("soloist.exe"), b"program").unwrap();
+        assert!(connection.chosen_soloist().is_some());
+        connection.player = None;
+        assert!(connection.chosen_soloist().is_some());
+        connection.player = Some(super::PlayerChoice::BuiltIn);
+        assert!(connection.chosen_soloist().is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[tokio::test]
     async fn a_fatal_failure_stops_on_the_current_track_and_keeps_the_queue() {
         let startup = super::Startup {
@@ -5590,6 +5680,7 @@ mod tests {
             playback_snapshot: None,
             playback_credentials_invalidated: false,
             soloist: None,
+            player: None,
         };
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         let (unavailable, _) = tokio::sync::mpsc::unbounded_channel();
@@ -5800,6 +5891,7 @@ mod tests {
             playback_snapshot: None,
             playback_credentials_invalidated: false,
             soloist: None,
+            player: None,
         };
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         let (unavailable, _) = tokio::sync::mpsc::unbounded_channel();

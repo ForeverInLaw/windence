@@ -180,9 +180,18 @@ survive. Older comparison artifacts keep their original Cadence filenames.
 
 ## Soloist
 
-Close any other Soloist that is running. Open Settings, follow the link to
-create an API key, paste it and press Set up. Then choose Windence in the
-Spotify app.
+Close any other Soloist that is running. Sign in to a fresh profile. The
+sign-in window goes on to Soloist: follow the link to create an API key, paste
+it and press Set up. Then choose Windence in the Spotify app.
+
+- [ ] The main window opens by itself once Windence is chosen there. On another
+      fresh profile "Use the built-in player" opens it at once.
+- [ ] A profile that was signed in before the update keeps the built-in player.
+      One notice offers Soloist, and it does not come back after a restart.
+- [ ] Switching between Soloist and Built-in in Settings while music plays
+      carries on with the same track, and asks for no key or sign-in again.
+- [ ] A build with less than 30 days left is replaced while nothing plays. To
+      see it, set the date of `soloist.exe` back by 70 days and start Windence.
 
 - [ ] Setup downloads Soloist while the current track plays on. The music then
       goes on through Soloist, once Windence is chosen in the Spotify app.

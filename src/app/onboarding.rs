@@ -40,6 +40,8 @@ pub(super) enum OnboardingEvent {
     ChangeSpotifyApp,
     RetryBackend,
     ClearError,
+    /// The player is set up or the built-in one was chosen.
+    PlayerReady,
 }
 
 /// The screens shown before Cadence has a usable Spotify session: setup,
@@ -47,6 +49,8 @@ pub(super) enum OnboardingEvent {
 pub(super) struct Onboarding {
     session: Entity<session::Session>,
     client_id_input: Entity<InputState>,
+    soloist: Entity<soloist::SoloistCard>,
+    _soloist_subscription: Subscription,
     _client_id_subscription: Subscription,
     _focus_lost_subscription: Subscription,
     focus_handle: FocusHandle,
@@ -80,8 +84,17 @@ impl Onboarding {
             window.focus(&target, cx);
         });
         window.focus(&focus_handle, cx);
+        let soloist_subscription =
+            cx.observe(&services::AppServices::soloist(cx), |this, soloist, cx| {
+                if this.session.read(cx).is_ready() && soloist.read(cx).signed_in() {
+                    cx.emit(OnboardingEvent::PlayerReady);
+                }
+                cx.notify();
+            });
         Self {
             session: services::AppServices::session(cx),
+            soloist: cx.new(|cx| soloist::SoloistCard::new(window, cx)),
+            _soloist_subscription: soloist_subscription,
             client_id_input,
             _client_id_subscription: subscription,
             _focus_lost_subscription: focus_lost_subscription,
@@ -137,7 +150,8 @@ impl Onboarding {
             ConnectionState::AuthorizationRequired | ConnectionState::Connecting => {
                 self.spotify_login_form(cx)
             }
-            ConnectionState::Starting | ConnectionState::Ready => div()
+            ConnectionState::Ready => self.player_form(cx),
+            ConnectionState::Starting => div()
                 .flex_1()
                 .flex()
                 .items_center()
@@ -563,6 +577,54 @@ impl Onboarding {
                     .h_full()
                     .flex_1()
                     .min_w_0(),
+            )
+    }
+
+    fn player_form(&self, cx: &mut Context<Self>) -> Div {
+        let palette = appearance::Appearance::palette(cx);
+        let installed = services::AppServices::soloist(cx).read(cx).installed();
+        div()
+            .flex_1()
+            .w_full()
+            .max_w(px(ONBOARDING_FORM_MAX_WIDTH))
+            .mx_auto()
+            .min_w_0()
+            .p(px(48.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .child(Self::onboarding_task_header(
+                palette,
+                "Set up Soloist",
+                "Windence plays your music through Soloist, a player made by Spotify.",
+            ))
+            .child(div().mt(px(32.)).child(self.soloist.clone()))
+            .child(
+                div()
+                    .mt(px(16.))
+                    .flex()
+                    .justify_start()
+                    .child(if installed {
+                        components::settings_button(palette, "onboarding-continue", "Continue")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(OnboardingEvent::PlayerReady)),
+                            )
+                    } else {
+                        components::settings_button(
+                            palette,
+                            "onboarding-built-in-player",
+                            "Use the built-in player",
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let saved = services::AppServices::soloist(cx)
+                                .update(cx, |soloist, cx| {
+                                    soloist.choose(PlayerChoice::BuiltIn, cx)
+                                });
+                            if saved {
+                                cx.emit(OnboardingEvent::PlayerReady);
+                            }
+                        }))
+                    }),
             )
     }
 
