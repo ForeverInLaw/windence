@@ -3,11 +3,12 @@
 
 mod deck;
 mod protocol;
+mod setup;
 #[cfg(test)]
 mod tests;
 
 use std::{
-    path::PathBuf,
+    path::Path,
     process::{ExitStatus, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -17,11 +18,15 @@ use futures::{SinkExt as _, StreamExt as _};
 use tokio::{
     net::{TcpListener, TcpStream},
     process::Child,
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    sync::{
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        watch,
+    },
     task::JoinHandle,
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message as Frame};
 
+pub use self::setup::{Installation, valid_key};
 use self::{
     deck::{Deck, Step},
     protocol::{Clock, Message},
@@ -50,25 +55,43 @@ enum Order {
     Stop,
     GiveUp,
     Report(UnboundedSender<EngineEvent>),
+    Quit,
 }
 
 /// A handle to the task that runs Soloist. The program ends with the last one.
 #[derive(Clone)]
 pub struct SoloistEngine {
     orders: UnboundedSender<Order>,
+    signed_in: watch::Receiver<Option<bool>>,
 }
 
 impl SoloistEngine {
-    /// Starts `program` right away, so that it can be chosen in the Spotify
+    /// Starts the program right away, so that it can be chosen in the Spotify
     /// app before anything is played.
-    pub(super) fn start(program: PathBuf) -> Self {
-        Self::run(Source::Program(program))
+    pub(super) fn start(installation: Installation) -> Self {
+        Self::run(Source::Installed(installation))
     }
 
     fn run(source: Source) -> Self {
         let (orders, received) = unbounded_channel();
-        tokio::spawn(run(source, received));
-        Self { orders }
+        let (tell_signed_in, signed_in) = watch::channel(None);
+        tokio::spawn(run(source, received, tell_signed_in));
+        Self { orders, signed_in }
+    }
+
+    /// Whether Soloist is signed in to Spotify. `None` while it is not running.
+    pub(crate) fn signed_in(&self) -> watch::Receiver<Option<bool>> {
+        self.signed_in.clone()
+    }
+
+    /// Ends the program for good and waits until it has let go of its files.
+    pub(crate) async fn quit(&self) {
+        self.order(Order::Quit);
+        self.orders.closed().await;
+    }
+
+    pub(crate) fn has_quit(&self) -> bool {
+        self.orders.is_closed()
     }
 
     pub(super) fn load(&self, uri: String, playing: bool, position_ms: u32) {
@@ -111,7 +134,7 @@ impl SoloistEngine {
     }
 
     fn order(&self, order: Order) {
-        // The task ends only once every handle is gone.
+        // Fails only after `quit`, when there is nothing left to obey it.
         let _ = self.orders.send(order);
     }
 }
@@ -119,7 +142,7 @@ impl SoloistEngine {
 /// Where Soloist comes from.
 #[derive(Clone)]
 enum Source {
-    Program(PathBuf),
+    Installed(Installation),
     /// One that already listens on this local port.
     #[cfg(test)]
     Port(u16),
@@ -141,11 +164,11 @@ struct Program {
 impl Link {
     async fn open(source: Source) -> Result<Self> {
         let (port, mut program) = match source {
-            Source::Program(path) => {
+            Source::Installed(installation) => {
                 // Soloist can pick a port itself, but the format of the file
                 // it writes the number to is not documented.
                 let port = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
-                (port, Some(Program::start(&path, port)?))
+                (port, Some(Program::start(&installation, port)?))
             }
             #[cfg(test)]
             Source::Port(port) => (port, None),
@@ -237,16 +260,29 @@ async fn exited(program: &mut Option<Program>) -> std::io::Result<ExitStatus> {
 fn exit_reason(status: ExitStatus, at_start: bool) -> &'static str {
     log::warn!("soloist: the program ended with {status}");
     match status.code() {
-        Some(EXPIRED) => "This version of Soloist has expired. Download the new one from Spotify",
+        Some(EXPIRED) => "This version of Soloist has expired. Update it in Settings",
         _ if at_start => "Soloist did not start. Close any other Soloist that is running",
         _ => "Soloist stopped",
     }
 }
 
+/// Soloist without a window or output, ended when its handle is dropped.
+fn command(program: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    command.creation_flags(::windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+    command
+}
+
 impl Program {
-    fn start(path: &std::path::Path, port: u16) -> Result<Self> {
-        let mut command = tokio::process::Command::new(path);
-        command
+    fn start(installation: &Installation, port: u16) -> Result<Self> {
+        let path = installation.program();
+        let child = command(&path)
             .args([
                 "--device-name",
                 DEVICE_NAME,
@@ -254,13 +290,10 @@ impl Program {
                 "windence",
             ])
             .args(["--ws", &format!("127.0.0.1:{port}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(target_os = "windows")]
-        command.creation_flags(::windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
-        let child = command
+            .arg("--data-dir")
+            .arg(installation.data())
+            .arg("--cache-dir")
+            .arg(installation.cache())
             .spawn()
             .with_context(|| format!("could not start Soloist from {}", path.display()))?;
         Ok(Self {
@@ -313,7 +346,11 @@ mod job {
     }
 }
 
-async fn run(source: Source, mut orders: UnboundedReceiver<Order>) {
+async fn run(
+    source: Source,
+    mut orders: UnboundedReceiver<Order>,
+    signed_in: watch::Sender<Option<bool>>,
+) {
     let mut deck = Deck::default();
     let mut reports: Vec<UnboundedSender<EngineEvent>> = Vec::new();
     let mut link: Option<Link> = None;
@@ -323,8 +360,8 @@ async fn run(source: Source, mut orders: UnboundedReceiver<Order>) {
     loop {
         tokio::select! {
             order = orders.recv() => match order {
+                Some(Order::Quit) | None => break,
                 Some(order) => obey(order, &mut deck, &mut reports),
-                None => break,
             },
             opened = finished(&mut opening) => {
                 opening = None;
@@ -351,6 +388,10 @@ async fn run(source: Source, mut orders: UnboundedReceiver<Order>) {
             },
             _ = ticks.tick() => deck.tick(Instant::now()),
         }
+        signed_in.send_if_modified(|known| {
+            let now = deck.signed_in();
+            std::mem::replace(known, now) != now
+        });
         for step in deck.take_steps() {
             match step {
                 Step::Reopen => {
@@ -383,6 +424,11 @@ async fn run(source: Source, mut orders: UnboundedReceiver<Order>) {
     }
     if let Some(opening) = opening {
         opening.abort();
+        let _ = opening.await;
+    }
+    // `quit` waits for `orders` to go, which outlives the program this way.
+    if let Some(link) = link {
+        link.close().await;
     }
 }
 
@@ -399,6 +445,7 @@ fn obey(order: Order, deck: &mut Deck, reports: &mut Vec<UnboundedSender<EngineE
         Order::Seek(position_ms) => deck.seek(position_ms, now),
         Order::SetVolume(volume) => deck.set_volume(volume),
         Order::Stop => deck.stop(now),
+        Order::Quit => {}
         Order::GiveUp => deck.give_up(now),
         Order::Report(report) => {
             // A track that is not playing sends nothing by itself, so a new

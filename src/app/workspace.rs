@@ -92,6 +92,15 @@ impl Workspace {
                 }
             }),
         );
+        let soloist = services::AppServices::soloist(cx);
+        subscriptions.push(cx.subscribe(
+            &soloist,
+            |this, soloist, _: &soloist::SoloistChecked, cx| {
+                if let Some(warning) = soloist.read(cx).expiry_warning() {
+                    this.show_notice(warning, NoticeSeverity::Failure, cx);
+                }
+            },
+        ));
         let session = services::AppServices::session(cx);
         subscriptions.push(cx.subscribe_in(
             &session,
@@ -129,7 +138,7 @@ impl Workspace {
             cx.subscribe_in(&artist, window, Workspace::handle_page_event),
             cx.subscribe_in(&album, window, Workspace::handle_page_event),
         ]);
-        let settings = cx.new(|cx| settings::Settings::new(cx));
+        let settings = cx.new(|cx| settings::Settings::new(window, cx));
         subscriptions.push(cx.subscribe_in(
             &settings,
             window,
@@ -368,11 +377,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let notice = self.action_notice.as_ref()?;
+        let action = matches!(notice, Notice::PlaybackStopped(StopReason::KeyRefused)).then(|| {
+            components::settings_button(palette, "set-up-soloist", "Set up Soloist").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.action_notice = None;
+                    this.open_settings(cx);
+                }),
+            )
+        });
         Some(components::action_notice_banner(
             palette,
-            notice.message().to_owned(),
+            notice.message(),
             notice.severity(),
             self.notice_generation,
+            action,
             cx.listener(|this, _, _, cx| {
                 this.action_notice = None;
                 this.notice_timer_armed_for = None;

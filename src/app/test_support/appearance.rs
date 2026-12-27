@@ -384,6 +384,13 @@ fn filled_controls_use_their_foreground_for_the_inner_focus_line() {
         fixture.tab_to("play-toggle");
         observe(&mut fixture);
         assert_filled_focus(&mut fixture, &frame, "play-toggle");
+        fixture.update(|window, cx| {
+            let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                gpui_kit::px(0.),
+                gpui_kit::px(-2_000.),
+            ));
+            window.scroll("settings-autoplay", down, cx);
+        });
         fixture.update(|window, cx| window.click("settings-change-spotify-app", cx));
         fixture.tab_to("confirm-spotify-app-change");
         observe(&mut fixture);

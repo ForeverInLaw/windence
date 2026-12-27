@@ -27,7 +27,7 @@ use gpui_kit::{
 use spotify_gpui_client::{
     backend::{
         Backend, BackendCommand, BackendEvent, BackendHandle, LibraryReload, PlaylistContents,
-        Reply,
+        Reply, StopReason,
     },
     dj, library_index,
     lifecycle::{Instance, InstanceLifecycle},
@@ -451,7 +451,7 @@ enum Notice {
     /// Nothing here may time the notice out.
     RadioPending,
     /// Why playback stopped. Music that plays again resolves it.
-    PlaybackStopped(String),
+    PlaybackStopped(StopReason),
     /// Tied to no later event, so the banner itself has to let it go.
     Timed(NoticeItem),
 }
@@ -482,11 +482,11 @@ impl Notice {
     }
 
     /// The banner text, whichever way the notice is held.
-    fn message(&self) -> &str {
+    fn message(&self) -> String {
         match self {
-            Notice::RadioPending => STARTING_RADIO_MESSAGE,
-            Notice::PlaybackStopped(reason) => reason,
-            Notice::Timed(item) => &item.message,
+            Notice::RadioPending => STARTING_RADIO_MESSAGE.to_owned(),
+            Notice::PlaybackStopped(reason) => reason.to_string(),
+            Notice::Timed(item) => item.message.clone(),
         }
     }
 
@@ -572,6 +572,7 @@ mod services;
 mod session;
 mod settings;
 mod sidebar;
+mod soloist;
 #[cfg(target_os = "windows")]
 mod taskbar_controls;
 mod track_list;

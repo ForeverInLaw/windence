@@ -14,14 +14,16 @@ pub(super) enum SettingsEvent {
 /// The settings page: appearance and the Spotify developer app.
 pub(super) struct Settings {
     session: Entity<session::Session>,
+    soloist: Entity<soloist::SoloistCard>,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
 
 impl Settings {
-    pub(super) fn new(cx: &mut App) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             session: services::AppServices::session(cx),
+            soloist: cx.new(|cx| soloist::SoloistCard::new(window, cx)),
         }
     }
 
@@ -124,6 +126,15 @@ impl Settings {
                                         cx,
                                     ))),
                             ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(48.))
+                            .child(Self::settings_section_header(palette,
+                                "Soloist",
+                                "Play through Spotify's own player. Use it if Spotify won't let your account play music in Windence.",
+                            ))
+                            .child(div().mt(px(16.)).child(self.soloist.clone())),
                     )
                     .child(
                         div()
@@ -252,25 +263,7 @@ impl Settings {
             .items_center()
             .justify_between()
             .gap(px(20.))
-            .child(
-                div()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(rgb(palette.text_primary))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .text_size(px(13.))
-                            .line_height(relative(1.45))
-                            .text_color(rgb(palette.text_muted))
-                            .child(detail),
-                    ),
-            )
+            .child(components::setting_text(palette, title, detail))
             .child(
                 div().key_context(components::CONTROL_KEY_CONTEXT).child(
                     Switch::new(id)

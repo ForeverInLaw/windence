@@ -424,9 +424,10 @@ impl Render for OnboardingWindow {
         let notice = self.action_notice.as_ref().map(|notice| {
             components::action_notice_banner(
                 palette,
-                notice.message().to_owned(),
+                notice.message(),
                 notice.severity(),
                 self.notice_generation,
+                None,
                 cx.listener(|this, _, _, cx| {
                     this.action_notice = None;
                     this.notice_timer_armed_for = None;

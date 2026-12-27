@@ -1,7 +1,7 @@
 use super::test_support::{initialize, settle, workspace};
 use crate::app::{
-    BackendEvent, NOTICE_CONFIRMATION_LIFETIME, Notice, NoticeSeverity, Workspace, assets,
-    next_request_id, player::MusicStarted, services::AppServices,
+    BackendEvent, NOTICE_CONFIRMATION_LIFETIME, Notice, NoticeSeverity, StopReason, Workspace,
+    assets, next_request_id, player::MusicStarted, services::AppServices,
 };
 use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt as _;
@@ -323,7 +323,7 @@ fn stopped_playback_keeps_its_notice_until_music_plays() {
         fixture.workspace(|workspace, _, cx| {
             let event = BackendEvent::PlaybackStopped {
                 spotify_uri: "spotify:track:one".to_owned(),
-                reason: "Soloist stopped".to_owned(),
+                reason: StopReason::Other("Soloist stopped".to_owned()),
             };
             workspace.handle_backend_events(vec![event], cx);
         });

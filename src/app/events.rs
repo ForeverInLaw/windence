@@ -62,6 +62,9 @@ impl Workspace {
                 | BackendEvent::SpotifyConfigurationResetFailed(_)
                 | BackendEvent::AuthorizationRequired
                 | BackendEvent::LoggedOut
+                | BackendEvent::SoloistInstalled { .. }
+                | BackendEvent::SoloistSignedIn(_)
+                | BackendEvent::SoloistSetupFailed(_)
                 | BackendEvent::CatalogReady { .. }
                 | BackendEvent::ProfileLoaded { .. }
                 | BackendEvent::AuthorizationFailed(_)

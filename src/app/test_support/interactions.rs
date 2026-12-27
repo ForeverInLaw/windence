@@ -8,6 +8,8 @@ mod playlist_search;
 mod rail;
 #[path = "rows.rs"]
 mod rows;
+#[path = "soloist_setup.rs"]
+mod soloist_setup;
 
 use super::test_support::{BackendProbe, initialize, settle, track, workspace_collapsed};
 use crate::app::{
