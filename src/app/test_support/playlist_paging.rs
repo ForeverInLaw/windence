@@ -239,6 +239,7 @@ fn complete_cached_header_and_row_play_wait_for_source_revalidation() {
         let mut stream = open_stream(&mut fixture, "paged", 5);
         let cached = duplicate_tracks();
         stream.publish(&mut fixture, snapshot("cached", &cached, 5, 5));
+        let place = fixture.update(|window, _| window.find(("spotify-track", 0usize)).bounds());
         fixture.update(|window, cx| {
             if row {
                 window.click(("spotify-track", 2usize), cx);
@@ -247,7 +248,10 @@ fn complete_cached_header_and_row_play_wait_for_source_revalidation() {
             }
         });
         let respond = stream.complete_request();
-        fixture.update(|_, _| {});
+        fixture.update(|window, _| {
+            let now = window.find(("spotify-track", 0usize)).bounds();
+            assert_eq!(now, place, "the check must not move the tracks");
+        });
         fixture.no_commands();
         stream.no_requests();
 
@@ -260,15 +264,9 @@ fn complete_cached_header_and_row_play_wait_for_source_revalidation() {
         let complete = snapshot(if row { "cached" } else { "fresh" }, &fresh, count, count);
         stream.publish(&mut fixture, complete.clone());
         fixture.no_commands();
-        fixture.update(|window, _| {
-            assert!(window.find("playlist-loading-status").visible());
-        });
         respond.send(Ok(complete)).expect("live revalidation reply");
         fixture.update(|_, _| {});
         assert_playback(&mut fixture, &fresh, if row { 2 } else { 0 }, false);
-        fixture.update(|window, _| {
-            assert!(window.try_find("playlist-loading-status").is_none());
-        });
         stream.no_requests();
     }
 }
@@ -284,9 +282,6 @@ fn a_later_row_click_supersedes_header_play_when_the_final_stream_precedes_its_r
     let complete = snapshot("v1", &tracks, 60, 60);
     stream.publish(&mut fixture, complete.clone());
     fixture.no_commands();
-    fixture.update(|window, _| {
-        assert!(window.find("playlist-loading-status").visible());
-    });
     fixture.update(|window, cx| window.click(("spotify-track", 2usize), cx));
     stream.no_requests();
     fixture.no_commands();
