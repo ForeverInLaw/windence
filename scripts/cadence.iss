@@ -15,6 +15,12 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0-dev"
 #endif
+; Windows file versions are numbers only, so "1.7.0-beta.1" becomes "1.7.0".
+#if Pos("-", AppVersion) > 0
+  #define FileVersion Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
+#else
+  #define FileVersion AppVersion
+#endif
 #define AppPublisher "redstone.md"
 #define AppUrl "https://github.com/ForeverInLaw/windence"
 #define AppExe "Windence.exe"
@@ -30,7 +36,7 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppUrl}
 AppSupportURL={#AppUrl}
 AppUpdatesURL={#AppUrl}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 UsePreviousGroup=no
