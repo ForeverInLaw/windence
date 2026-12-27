@@ -8,6 +8,11 @@ pub(super) struct PlaybackUnavailable;
 
 impl EventEmitter<PlaybackUnavailable> for Player {}
 
+/// The current track can be heard.
+pub(super) struct MusicStarted;
+
+impl EventEmitter<MusicStarted> for Player {}
+
 /// Playback state that belongs to the process rather than to a window.
 pub(super) struct Player {
     backend: BackendHandle,
@@ -631,6 +636,7 @@ impl Player {
                     self.play_state_pending = false;
                     self.loading = false;
                     self.record_first_play(cx);
+                    cx.emit(MusicStarted);
                 }
             }
             BackendEvent::Resumed { spotify_uri } => {
@@ -642,6 +648,7 @@ impl Player {
                     self.clock.set_playing(true, cx.background_executor().now());
                     self.playing = true;
                     self.loading = false;
+                    cx.emit(MusicStarted);
                 }
             }
             BackendEvent::Loading { spotify_uri } => {

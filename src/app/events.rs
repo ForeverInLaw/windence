@@ -22,7 +22,7 @@ impl Workspace {
                     self.last_error = Some(error);
                 }
                 BackendEvent::PlaybackStopped { reason, .. } => {
-                    self.show_notice(reason, NoticeSeverity::Failure, cx);
+                    self.set_notice(Notice::PlaybackStopped(reason), cx);
                 }
                 BackendEvent::RadioFailed { request_id, error } => {
                     if self.pending_radio_request == Some(request_id) {
