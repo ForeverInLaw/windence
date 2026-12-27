@@ -8,8 +8,8 @@
 
 use std::{fs, path::Path};
 
-/// The messages Cadence speaks that librespot-protocol ships but does not
-/// compile. They come from librespot-protocol's `proto` directory; see
+/// The messages Cadence speaks that librespot-protocol does not compile. All
+/// but the last come from librespot-protocol's `proto` directory; see
 /// `docs/adr/0006-library-order-and-pins-from-the-internal-protocol.md` and
 /// `docs/adr/0010-report-listens-to-spotify-history.md`, which says which two
 /// differ from that copy.
@@ -26,7 +26,7 @@ const PROTO_FILES: [&str; 13] = [
     "context_monotonic_clock.proto",
     "context_sdk.proto",
     "context_time.proto",
-    // Ours, not librespot's.
+    // Written for Windence, see the file.
     "soloist_sign_in.proto",
 ];
 
